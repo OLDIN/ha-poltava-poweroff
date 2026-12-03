@@ -1326,11 +1326,16 @@ describe('PowerOffTimelineCard', () => {
 
     it('puts the line only on the tab of the day the charge ends', () => {
       config();
-      card.hass = makeHass({ 'sensor.charge_time': full('30h') }, { nextOffInHours: 40 });
+      // Always ends around noon tomorrow: a fixed 30 h reaches the day after when run in the evening
+      const noon = new Date();
+      noon.setDate(noon.getDate() + 1);
+      noon.setHours(12, 0, 0, 0);
+      const hours = Math.round((noon - Date.now()) / HOUR);
+      card.hass = makeHass({ 'sensor.charge_time': full(`${hours}h`) }, { nextOffInHours: hours + 10 });
       card._userPickedTab = true;
       card.selectedTab = 'today';
       card.updateTimeline();
-      expect(card.content.querySelector('.charge-mark')).toBeNull(); // 30 h from now is never today
+      expect(card.content.querySelector('.charge-mark')).toBeNull(); // tomorrow, never today
       expect(card.content.querySelector('.chip-charge')).not.toBeNull();
       expect(card.content.querySelector('.chip-charge').textContent).toContain('завтра');
     });
