@@ -4,7 +4,7 @@ const CARD_VERSION = '1.3.1';
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
 const FONT_FAMILY = 'PoweroffInter';
 const FONT_STACK = `"${FONT_FAMILY}", var(--ha-font-family-body, Roboto), system-ui, sans-serif`;
-const FONT_BASE = '/local/poltava_poweroff/fonts/';
+const FONT_BASE = '/poltava_poweroff_static/fonts/';
 const FONT_FILES = [
   {
     file: 'inter-latin-wght-normal.woff2',

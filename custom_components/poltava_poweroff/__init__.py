@@ -24,7 +24,11 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 SERVICE_REFRESH = "refresh"
 SERVICE_SCHEMA: vol.Schema = vol.Schema({})
 
-CARD_URL_BASE = "/local/poltava_poweroff"
+# Not under /local/: HA answers a 404 there with a 31-day Cache-Control, so a card requested while HA
+# was still starting stayed "missing" in browser and proxy (Cloudflare) caches for a month.
+CARD_URL_BASE = "/poltava_poweroff_static"
+# Still served for resources added by hand (YAML mode); storage-mode resources are moved automatically
+LEGACY_CARD_URL_BASE = "/local/poltava_poweroff"
 CARD_FILE = "poweroff-timeline-card.js"
 
 
@@ -41,7 +45,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
     www_path = str(Path(__file__).parent / "www")
     try:
-        await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL_BASE, www_path, False)])
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(base, www_path, False) for base in (CARD_URL_BASE, LEGACY_CARD_URL_BASE)]
+        )
         version = await hass.async_add_executor_job(_integration_version)
         await _async_register_card_resource(hass, f"{CARD_URL_BASE}/{CARD_FILE}?v={version}")
     except Exception:
@@ -63,7 +69,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def _async_register_card_resource(hass: HomeAssistant, url: str) -> None:
     """Register the card as a Lovelace resource (storage mode) with ?v=<version>.
 
-    If the resource was added manually, only its ?v= is updated so browsers don't keep an old card.
+    An existing resource (added manually, or with the old /local/ path) is updated to this URL.
     """
     lovelace = hass.data.get("lovelace")
     resources = getattr(lovelace, "resources", None) if lovelace else None
@@ -74,7 +80,7 @@ async def _async_register_card_resource(hass: HomeAssistant, url: str) -> None:
         resources.loaded = True
     for item in resources.async_items():
         existing = item.get("url", "")
-        if f"poltava_poweroff/{CARD_FILE}" in existing:
+        if any(f"{base}/{CARD_FILE}" in existing for base in (CARD_URL_BASE, LEGACY_CARD_URL_BASE)):
             if existing != url:
                 await resources.async_update_item(item["id"], {"res_type": "module", "url": url})
             return
