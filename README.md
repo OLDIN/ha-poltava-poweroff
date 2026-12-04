@@ -245,7 +245,7 @@ The integration ships its own icon and logo in `custom_components/poltava_powero
 
 The card uses its own font (Inter, bundled in `www/fonts/`), so it looks the same on every device and works offline.
 
-> If your dashboards use YAML mode for resources, add `/local/poltava_poweroff/poweroff-timeline-card.js` (type: module) to `lovelace: resources:` yourself.
+> If your dashboards use YAML mode for resources, add `/poltava_poweroff_static/poweroff-timeline-card.js` (type: module) to `lovelace: resources:` yourself.
 
 ## Adding a schedule source
 
