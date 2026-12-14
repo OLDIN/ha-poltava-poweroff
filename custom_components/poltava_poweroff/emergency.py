@@ -1,7 +1,8 @@
 """Emergency outage at the home address: watched while there is no power although the schedule says there should be.
 
-A monitoring "episode" starts when the power sensor is off and no outage is scheduled now, and lasts
-until the sensor reports on. Only during an episode is POE asked about the address.
+A monitoring "episode" starts when the power sensor is off and the schedule does not explain it (some
+moment since the power went off had no scheduled outage), and lasts until the sensor reports on. Only
+during an episode is POE asked about the address.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ REQUEST_INTERVAL = timedelta(seconds=300)
 TICK_JITTER = timedelta(seconds=1)  # the minute tick does not fire at exactly the same moment every time
 EARLY_SWITCH_OFF = timedelta(minutes=15)  # queues are switched off a bit before the scheduled time
 STORAGE_VERSION = 1
+HISTORY_WINDOW = timedelta(days=2)  # how far back to look for the moment the power went off
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -78,6 +80,7 @@ class EmergencyMonitor:
         self.active = False
         self._episode = 0  # an answer to a request made in another episode is dropped
         self._requesting = False
+        self._off_since: datetime | None = None  # when the power went off; a flapping sensor keeps it
         self._unsubscribe: list[CALLBACK_TYPE] = []
         # The accident sent as "registered" and not cleared yet; kept across restarts
         self._announced: Accident | None = None
@@ -97,13 +100,43 @@ class EmergencyMonitor:
     # ------------------------------------------------------------- lifecycle
 
     async def async_load(self) -> None:
-        """Recall the accident announced before a restart: not to register it twice, and to clear it."""
+        """Recall what happened before a restart.
+
+        The announced accident: not to register it twice, and to clear it. The moment the power went off:
+        after a restart the sensor's last change is the restart itself.
+        """
+        self._off_since = await self._async_off_since_from_history()
         data = await self._store.async_load()
         try:
             if data and data["accident"] and data["address"] == list(astuple(self.address)):
                 self._announced = _from_storage(data["accident"])
         except (KeyError, TypeError, ValueError):
             LOGGER.warning("Ignoring the saved emergency outage: it cannot be read")
+
+    async def _async_off_since_from_history(self) -> datetime | None:
+        """The first "off" after the last "on" the recorder has; None if it can't tell."""
+        if "recorder" not in self.hass.config.components:
+            return None
+        from homeassistant.components.recorder import get_instance, history
+
+        try:
+            changes = await get_instance(self.hass).async_add_executor_job(
+                history.state_changes_during_period,
+                self.hass,
+                dt_util.utcnow() - HISTORY_WINDOW,
+                None,
+                self.power_entity,
+            )
+        except Exception:  # noqa: BLE001 - without the history the monitor still works from now on
+            LOGGER.warning("Cannot read the history of the power sensor", exc_info=True)
+            return None
+        since = None
+        for state in changes.get(self.power_entity.lower(), []):
+            if state.state == STATE_ON:
+                since = None
+            elif state.state == STATE_OFF and since is None:
+                since = state.last_changed
+        return since
 
     @callback
     def _announce(self, accident: Accident | None) -> None:
@@ -144,12 +177,16 @@ class EmergencyMonitor:
         state = self.hass.states.get(self.power_entity)
         power = state.state if state else None
         if power == STATE_ON:
+            self._off_since = None
             if self.active or self._announced:  # announced but not active: power returned during a restart
                 self._finish()
             return
         if not self.active:
             # unavailable / unknown neither starts nor stops an episode
-            if power != STATE_OFF or self._scheduled_now():
+            if state is None or power != STATE_OFF:
+                return
+            self._off_since = self._off_since or state.last_changed
+            if self._off_by_schedule(self._off_since):
                 return
             self._episode += 1
             self._reset()
@@ -159,11 +196,13 @@ class EmergencyMonitor:
             self._publish()  # the estimate passed or the schedule changed
         self._request_if_due()
 
-    def _scheduled_now(self) -> bool:
-        now = dt_util.now()
-        return any(
-            start - EARLY_SWITCH_OFF <= now < end for start, end in self.coordinator.intervals(self.coordinator.home)
-        )
+    def _off_by_schedule(self, went_off: datetime) -> bool:
+        """Scheduled outages cover all the time from the moment the power went off until now."""
+        covered_until = went_off
+        for start, end in sorted(self.coordinator.intervals(self.coordinator.home)):
+            if start - EARLY_SWITCH_OFF <= covered_until < end:
+                covered_until = end
+        return covered_until > dt_util.now()
 
     @callback
     def _finish(self) -> None:

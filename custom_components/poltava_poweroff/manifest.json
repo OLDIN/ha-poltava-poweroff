@@ -3,7 +3,8 @@
   "name": "Poltava Power Offline",
   "after_dependencies": [
     "frontend",
-    "lovelace"
+    "lovelace",
+    "recorder"
   ],
   "codeowners": [
     "@tsdaemon",
@@ -21,5 +22,5 @@
     "cloudscraper>=1.2.71",
     "brotli>=1.0.9"
   ],
-  "version": "0.9.0"
+  "version": "0.9.1"
 }

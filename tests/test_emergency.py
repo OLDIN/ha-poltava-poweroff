@@ -396,3 +396,30 @@ async def test_unreadable_storage_does_not_break_the_start(setup: Setup, hass_st
     await setup.monitor.async_load()
     await setup.start("on")
     assert setup.event_types == []
+
+
+async def test_outage_older_than_the_scheduled_one_is_checked(setup: Setup) -> None:
+    # off since 18:08, the queue is due off at 20:00; the monitor starts 14 minutes before that
+    setup.coordinator.home.schedule = {TODAY: [(20.0, 22.5)]}
+    setup.freezer.move_to(_at("18:08:00"))
+    setup.hass.states.async_set(SENSOR, "off")
+    setup.freezer.move_to(_at("19:46:00"))
+    await setup.start(None)
+    assert len(setup.client.calls) == 1
+
+    setup.freezer.move_to(_at("20:30:00"))
+    async_fire_time_changed(setup.hass)
+    await setup.settle()
+    assert setup.monitor.active is True
+
+
+async def test_power_off_through_two_scheduled_outages_in_a_row_is_not_checked(setup: Setup) -> None:
+    setup.coordinator.home.schedule = {TODAY: [(14.0, 18.0), (18.25, 20.0)]}
+    setup.freezer.move_to(_at("14:02:00"))
+    setup.hass.states.async_set(SENSOR, "off")
+    setup.freezer.move_to(_at("19:00:01"))
+    await setup.start(None)
+    assert setup.client.calls == []
+
+    await setup.advance(60)  # past 20:00, still without power
+    assert len(setup.client.calls) == 1
