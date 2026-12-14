@@ -296,6 +296,11 @@ const CARD_STYLES = `
   .diff-note { padding-left: 10px; color: var(--secondary-text-color, #a8a8a8); }
   .diff-note.good { color: rgb(144 238 144); }
   .diff-note.bad { color: #ff7f7c; }
+  .pot-light .diff-note.good { color: #2e7d32; }
+  .pot-light .diff-note.bad { color: #c62828; }
+  .pot-light .diff-row mark.good { background: rgba(46, 125, 50, 0.16); }
+  .pot-light .diff-row mark.bad { background: rgba(198, 40, 40, 0.14); }
+  .pot-light .diff-bar.faded { opacity: 0.5; }
 `;
 
 // Visual editor (HA's built-in form): labels and hints shown in the card editor
@@ -443,6 +448,8 @@ class PowerOffTimelineCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
+    // Pastel green/red text is unreadable on a light background: darker shades in a light theme
+    this.classList.toggle('pot-light', hass.themes?.darkMode === false);
 
     // hass is set on EVERY state change of any entity in HA. Re-render only when our
     // entities changed, or once a minute (so the current-time marker moves).

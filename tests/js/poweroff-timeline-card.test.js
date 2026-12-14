@@ -1014,6 +1014,15 @@ describe('PowerOffTimelineCard', () => {
       expect(later).not.toMatch(/Сьогодні|Завтра|Вчора/);
     });
 
+    it('uses darker green and red in a light theme', () => {
+      show(changed([P(20, 22)], [P(20, 21)]));
+      expect(card.classList.contains('pot-light')).toBe(false); // no theme info: as in a dark theme
+      card.hass = { ...card._hass, themes: { darkMode: false } };
+      expect(card.classList.contains('pot-light')).toBe(true);
+      card.hass = { ...card._hass, themes: { darkMode: true } };
+      expect(card.classList.contains('pot-light')).toBe(false);
+    });
+
     it('without a change the tooltip is as before', () => {
       const plain = show(undefined);
       expect(plain.querySelector('.tooltip-sep')).toBeNull();
