@@ -22,7 +22,7 @@ PORT_MOCK="${POLTAVA_MOCK_PORT:-8798}"
 BASE="http://127.0.0.1:$PORT_HA"
 MOCK="http://127.0.0.1:$PORT_MOCK"
 GROUP="${GROUP:-4-1}"
-export POLTAVA_POWEROFF_BASE_URL=$MOCK POLTAVA_POWEROFF_POE_URL=$MOCK/customs/newgpv-info.php POLTAVA_MOCK_PORT=$PORT_MOCK
+export POLTAVA_POWEROFF_BASE_URL=$MOCK POLTAVA_POWEROFF_POE_URL=$MOCK/customs/newgpv-info.php POLTAVA_POWEROFF_POE_ADDRESS_URL=$MOCK/customs POLTAVA_MOCK_PORT=$PORT_MOCK
 
 _pids_on() { lsof -ti :"$1" 2>/dev/null || true; }
 _wait_port_free() { for _ in $(seq 1 20); do [ -z "$(_pids_on "$1")" ] && return 0; sleep 1; done; return 1; }

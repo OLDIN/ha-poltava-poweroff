@@ -2,11 +2,14 @@
 
 The same two steps are used to add an entry and to reconfigure one later
 (Settings → Devices & Services → the entry → ⋮ → Reconfigure).
+
+The options (entry → Configure) hold the power sensor and the home address for the emergency outage lookup.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import voluptuous as vol
@@ -14,10 +17,29 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig, SelectSelectorMode
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
-from .const import CONF_SOURCE, DOMAIN, POWEROFF_GROUP_CONF, group_display
+from .const import (
+    CONF_CITY_ID,
+    CONF_FILIAL_ID,
+    CONF_HOUSE,
+    CONF_POWER_ENTITY,
+    CONF_SOURCE,
+    CONF_STREET_ID,
+    DOMAIN,
+    POWEROFF_GROUP_CONF,
+    group_display,
+)
+from .poe_address import FILIALS, Address, AmbiguousAddress, PoeAddressClient
 from .sources import DEFAULT_SOURCE, SOURCES, get_source
+from .sources.base import ScraperError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,6 +91,11 @@ class PoltavaPowerOffConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._source_id: str = DEFAULT_SOURCE
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: config_entries.ConfigEntry) -> PoltavaPowerOffOptionsFlow:
+        return PoltavaPowerOffOptionsFlow()
 
     # ----------------------------------------------------------------- add
 
@@ -147,3 +174,132 @@ class PoltavaPowerOffConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             _LOGGER.exception("Unexpected exception")
             return {"base": "unknown"}
         return {}
+
+
+def _dropdown(choices: list[tuple[str, str]], *, searchable: bool = False) -> SelectSelector:
+    """A dropdown of (value, label). The frontend adds a search field only with custom_value."""
+    return SelectSelector(
+        SelectSelectorConfig(
+            options=[SelectOptionDict(value=value, label=label) for value, label in choices],
+            mode=SelectSelectorMode.DROPDOWN,
+            custom_value=searchable,
+        )
+    )
+
+
+def _by_label(items: list[tuple[str, str]]) -> dict[str, str]:
+    """{name: id} for a searchable picker, which prints the value itself; namesakes get their id added."""
+    choices: dict[str, str] = {}
+    for item_id, name in items:
+        choices[f"{name} ({item_id})" if name in choices else name] = item_id
+    return choices
+
+
+class PoltavaPowerOffOptionsFlow(config_entries.OptionsFlowWithReload):
+    """Power sensor and home address: district -> city -> street -> house, as on poe.pl.ua."""
+
+    def __init__(self) -> None:
+        self._client = PoeAddressClient()
+        self._options: dict[str, str] = {}
+        self._lists: dict[str, dict[str, str]] = {}  # step -> {label: id}, to ask the site once
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            chosen = {key: user_input.get(key) for key in (CONF_POWER_ENTITY, CONF_FILIAL_ID)}
+            if not all(chosen.values()):
+                return self.async_create_entry(data={})  # one of them left empty: turn the lookup off
+            self._options = {key: str(value) for key, value in chosen.items()}
+            return await self.async_step_city()
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_POWER_ENTITY): EntitySelector(EntitySelectorConfig(domain="binary_sensor")),
+                vol.Optional(CONF_FILIAL_ID): _dropdown(list(FILIALS.items())),
+            }
+        )
+        return self.async_show_form(
+            step_id="init", data_schema=self.add_suggested_values_to_schema(schema, self.config_entry.options)
+        )
+
+    async def async_step_city(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return await self._address_step(
+            "city",
+            CONF_CITY_ID,
+            lambda: self._client.cities(self._options[CONF_FILIAL_ID]),
+            self.async_step_street,
+            user_input,
+        )
+
+    async def async_step_street(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return await self._address_step(
+            "street",
+            CONF_STREET_ID,
+            lambda: self._client.streets(self._options[CONF_FILIAL_ID], self._options[CONF_CITY_ID]),
+            self.async_step_house,
+            user_input,
+        )
+
+    async def async_step_house(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        async def houses() -> list[tuple[str, str]]:
+            found = await self._client.houses(
+                self._options[CONF_FILIAL_ID], self._options[CONF_CITY_ID], self._options[CONF_STREET_ID]
+            )
+            return [(name, name) for _, name in found]  # the status request wants the house number itself
+
+        return await self._address_step("house", CONF_HOUSE, houses, self._async_finish, user_input)
+
+    async def _address_step(
+        self,
+        step_id: str,
+        key: str,
+        lookup: Callable[[], Awaitable[list[tuple[str, str]]]],
+        next_step: Callable[[], Awaitable[ConfigFlowResult]],
+        user_input: dict[str, Any] | None,
+    ) -> ConfigFlowResult:
+        """One dropdown fed by the site. A failed lookup is retried by submitting the form again."""
+        errors: dict[str, str] = {}
+        choices = self._lists.get(step_id)
+        if not choices:
+            try:
+                choices = self._lists[step_id] = _by_label(await lookup())
+            except ScraperError:
+                choices = {}
+                errors["base"] = "cannot_connect"
+        if not choices and not errors:
+            errors["base"] = "nothing_found"  # not cached: submitting the form asks again
+        value = (user_input or {}).get(key)
+        if value and choices:
+            if value not in choices:
+                errors["base"] = "not_in_list"
+            else:
+                self._options[key] = choices[value]
+                return await next_step()
+        return self._address_form(step_id, key, choices, errors)
+
+    def _address_form(
+        self, step_id: str, key: str, choices: dict[str, str], errors: dict[str, str]
+    ) -> ConfigFlowResult:
+        marker = vol.Required(key) if choices else vol.Optional(key)
+        schema = vol.Schema({marker: _dropdown([(label, label) for label in choices], searchable=True)})
+        stored = self._options.get(key) or self.config_entry.options.get(key)
+        current = next((label for label, item in choices.items() if item == stored), None)
+        if current:
+            schema = self.add_suggested_values_to_schema(schema, {key: current})
+        return self.async_show_form(step_id=step_id, data_schema=schema, errors=errors)
+
+    async def _async_finish(self) -> ConfigFlowResult:
+        """Ask about the chosen address once: some addresses get no answer at all."""
+        address = Address(
+            self._options[CONF_FILIAL_ID],
+            self._options[CONF_CITY_ID],
+            self._options[CONF_STREET_ID],
+            self._options[CONF_HOUSE],
+        )
+        try:
+            await self._client.status(address)
+        except AmbiguousAddress:
+            error = "ambiguous_address"
+        except ScraperError:
+            error = "cannot_connect"
+        else:
+            return self.async_create_entry(data=self._options)
+        return self._address_form("house", CONF_HOUSE, self._lists["house"], {"base": error})

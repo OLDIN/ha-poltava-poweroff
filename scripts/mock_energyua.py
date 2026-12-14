@@ -9,6 +9,11 @@ HTML format as the real sites (in Ukrainian, like the sites) and has test endpoi
   POST /_test/delay  {"seconds": 2}  — slow site (shows the card's loading state)
   POST /_test/poe    {"mode": "..."} — poe.pl.ua on its own: same | ok | down | empty | timeout
                                         (same = follow /_test/mode; empty = "not published")
+  POST /_test/accident {"mode": "none", "minutes": 180}
+                                      — address status: none | accident | ambiguous | down
+
+Also mocks the address search (search-disconnection-cabinet.php, disconnectinforesult-cabinet.php);
+/_test/state counts status requests in "address_hits".
 
 Standalone:  python scripts/mock_energyua.py   (port from POLTAVA_MOCK_PORT, default 8798)
 """
@@ -94,6 +99,8 @@ def build_app() -> web.Application:
     app["hits"] = 0
     app["delay"] = float(os.environ.get("POLTAVA_MOCK_DELAY", "0"))
     app["poe_mode"] = os.environ.get("POLTAVA_MOCK_POE_MODE", "same")
+    app["accident"] = {"mode": "none"}
+    app["address_hits"] = 0
 
     async def cherga(request: web.Request) -> web.StreamResponse:
         app["hits"] += 1
@@ -138,6 +145,51 @@ def build_app() -> web.Application:
                 schedules[group.replace("-", ".")] = sched[key]
         return web.Response(text=render_poe(schedules) if schedules else "", content_type="text/html")
 
+    async def address_search(request: web.Request) -> web.Response:
+        query = json.loads(str((await request.post())["disconn"]))
+        names = {"city": (11389, "місто Полтава"), "street": (1, "вул. Тестова"), "building": (1, "1")}
+        item_id, name = names[query["operation_type"]]
+        return web.json_response([{"instance_id": item_id, "instance_name": name}])
+
+    async def address_status(request: web.Request) -> web.Response:
+        app["address_hits"] += 1
+        mode = app["accident"]["mode"]
+        if mode == "down":
+            return web.Response(status=522, text="error code: 522")
+        now = datetime.now(ZoneInfo("Europe/Kyiv"))
+        item = {
+            "fn_accident_message": "не зареєстровано перерв в електропостачанні",
+            "message_type": 0,
+            "accident_str": None,
+            "accident_id": None,
+            "gav_message": "Залучено до ГПВ (черга 4-1).",
+            "planned_message": None,
+        }
+        if mode == "ambiguous":
+            item.update(
+                fn_accident_message="Увага! За вказаною адресою зареєстровано декілька підключень.", gav_message=""
+            )
+        if mode == "accident":
+            start, end = app["accident"]["start"], app["accident"]["end"]
+            item.update(
+                message_type=3,
+                accident_id=1,
+                accident_str=start.strftime("%d.%m.%Y %H:%M"),
+                fn_accident_message=(
+                    f"зареєстрована аварійна перерва в електропостачанні {start:%d.%m.%Y} р. з {start:%H} годин(и)  "
+                    f"{start:%M}  хвилин(и). Очікуваний час закінчення перерви в електропостачанні: "
+                    f"{end:%d.%m.%Y} р. о {end:%H}  годин(и)  {end:%M} хвилин(и)."
+                ),
+            )
+        item["accident_date"] = now.strftime("%d.%m.%Y %H:%M")
+        return web.json_response([item])
+
+    async def set_accident(request: web.Request) -> web.Response:
+        body = await request.json()
+        now = datetime.now(ZoneInfo("Europe/Kyiv")).replace(second=0, microsecond=0)
+        app["accident"] = {"mode": body["mode"], "start": now, "end": now + timedelta(minutes=body.get("minutes", 180))}
+        return web.json_response({"ok": True, "mode": body["mode"]})
+
     async def set_poe(request: web.Request) -> web.Response:
         app["poe_mode"] = (await request.json())["mode"]
         return web.json_response({"ok": True, "poe_mode": app["poe_mode"]})
@@ -163,12 +215,16 @@ def build_app() -> web.Application:
                 "poe_mode": app["poe_mode"],
                 "delay": app["delay"],
                 "hits": app["hits"],
+                "address_hits": app["address_hits"],
                 "schedule": app["schedule"],
             }
         )
 
     app.router.add_get("/cherga/{group}", cherga)
     app.router.add_post("/customs/newgpv-info.php", poe)
+    app.router.add_post("/customs/search-disconnection-cabinet.php", address_search)
+    app.router.add_post("/customs/disconnectinforesult-cabinet.php", address_status)
+    app.router.add_post("/_test/accident", set_accident)
     app.router.add_post("/_test/poe", set_poe)
     app.router.add_post("/_test/mode", set_mode)
     app.router.add_post("/_test/schedule", set_schedule)

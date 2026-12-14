@@ -34,6 +34,10 @@ function loadCardFonts() {
 
 // Spiral geometry: shared by the segments and the battery mark (also while it animates).
 const SPIRAL = { ARC_WIDTH: 45, INITIAL_RADIUS: 35, RADIUS_STEP: 2.3 };
+// The accident hatch: pink like an outage, with darker red diagonal stripes.
+const HATCH = { BASE: 'rgb(255 182 193)', STRIPE: '#c62f45', WIDTH: 4, PERIOD: 9 };
+// Makes the pattern id unique per card: there is no shadow root, so all cards share one id space.
+let hatchPatterns = 0;
 // How long the battery mark glides to its new spot when the forecast changes.
 const BATTERY_MARK_ANIM_MS = 1200;
 
@@ -492,6 +496,8 @@ class PowerOffTimelineCard extends HTMLElement {
 
   buildSkeleton() {
     loadCardFonts();
+    hatchPatterns += 1;
+    this._hatchId = `pot-emergency-hatch-${hatchPatterns}`;
     this.card = document.createElement('ha-card');
     this.appendChild(this.card);
 
@@ -644,15 +650,30 @@ class PowerOffTimelineCard extends HTMLElement {
     const nextOn = attrs.next_on;
     const now = new Date();
 
+    // What the home really has had today and has now; the sensor knows nothing about other queues.
+    const isHome = !loading && shownQueue === this._homeQueue;
+    const grid = isHome ? this.gridState() : null;
+    const powerRuns = isHome ? this.powerRuns(now) : [];
+    if (grid) {
+      // After a drop-out or a restart `last_changed` is late: the history knows when this stretch began.
+      // One that reaches back to midnight began at an unknown time.
+      const run = powerRuns[powerRuns.length - 1];
+      if (run) grid.since = run.from > new Date(now).setHours(0, 0, 0, 0) ? new Date(run.from).toISOString() : null;
+      const nowSlot = now.getHours() * 2 + (now.getMinutes() >= 30 ? 1 : 0);
+      grid.scheduledOff = this.buildPattern(todayPeriods)[nowSlot] === '0';
+      grid.scheduleKnown = attrs.today_known !== false;
+    }
+    const emergency = isHome ? this.emergencyState(sensor, now, grid, powerRuns) : null;
+
     // Show tomorrow automatically when today's outages are over (or there are none)
-    // and tomorrow has a schedule. Once the user picked a tab manually, leave it alone.
+    // and tomorrow has a schedule. A shown accident keeps today. Once the user picked a tab manually, leave it alone.
     if (!this._userPickedTab && this.config.auto_tomorrow !== false && tomorrowPeriods.length > 0) {
       const nowHours = now.getHours() + now.getMinutes() / 60;
       const hasFutureToday = todayPeriods.some((period) => {
         const end = Number(period.end) === 0 ? 24 : Number(period.end);
         return end > nowHours;
       });
-      this.selectedTab = hasFutureToday ? 'today' : 'tomorrow';
+      this.selectedTab = hasFutureToday || emergency ? 'today' : 'tomorrow';
     }
 
     const periods = this.selectedTab === 'today' ? todayPeriods : tomorrowPeriods;
@@ -688,31 +709,21 @@ class PowerOffTimelineCard extends HTMLElement {
       });
     }
 
-    // What the home really has had today and has now; the sensor knows nothing about other queues.
-    const isHome = !loading && shownQueue === this._homeQueue;
-    const grid = isHome ? this.gridState() : null;
-    const powerRuns = isHome ? this.powerRuns(now) : [];
-    if (grid) {
-      // After a drop-out or a restart `last_changed` is late: the history knows when this stretch began.
-      // One that reaches back to midnight began at an unknown time.
-      const run = powerRuns[powerRuns.length - 1];
-      if (run) grid.since = run.from > new Date(now).setHours(0, 0, 0, 0) ? new Date(run.from).toISOString() : null;
-      const nowSlot = now.getHours() * 2 + (now.getMinutes() >= 30 ? 1 : 0);
-      grid.scheduledOff = this.buildPattern(todayPeriods)[nowSlot] === '0';
-      grid.scheduleKnown = attrs.today_known !== false;
-    }
-    // Off against the schedule: nothing says when the power returns.
-    const returnUnknown = Boolean(grid && !grid.on && !grid.scheduledOff);
+    const returnAt = emergency && emergency.ret;
+    // Off against the schedule: nothing says when the power returns, unless an accident gives a time.
+    const returnUnknown = emergency ? !returnAt : Boolean(grid && !grid.on && !grid.scheduledOff);
+    const powerBackAt = returnAt ? returnAt.toISOString() : (sensor.attributes || {}).next_on;
 
     // The battery powers the home, so it is shown only for the home queue.
     const battery = !loading && shownQueue === this._homeQueue
-      ? this.batteryForecast(now, returnUnknown ? null : (sensor.attributes || {}).next_on)
+      ? this.batteryForecast(now, returnUnknown ? null : powerBackAt)
       : null;
     if (battery) battery.returnUnknown = returnUnknown;
     // The "battery empty" mark goes on the tab of the day the battery runs out.
     const batteryMark = battery && battery.until.toDateString() === displayDate.toDateString() ? battery : null;
     // Charging: the blue mark goes on the tab of the day it finishes; the "light until" comparison needs the power on.
-    const powerOn = grid ? grid.on : /^(on|power on)$/i.test(String(sensor.state).trim());
+    // While an accident is shown the schedule saying "on" means nothing
+    const powerOn = !emergency && (grid ? grid.on : /^(on|power on)$/i.test(String(sensor.state).trim()));
     const charge = !loading && this.config.charge_entity && shownQueue === this._homeQueue
       ? this.chargeForecast(now, (sensor.attributes || {}).next_off, powerOn)
       : null;
@@ -723,7 +734,7 @@ class PowerOffTimelineCard extends HTMLElement {
       <div class="spiral-wrapper">
         ${this.renderViewBanner(queueObj, shownQueue)}
         ${loading ? '' : this.renderStaleBanner(entity)}
-        ${this.renderSpiral(pattern, currentIndex, displayDate, viewEntity, this.selectedTab, loading, batteryMark, chargeMark, powerRuns)}
+        ${this.renderSpiral(pattern, currentIndex, displayDate, viewEntity, this.selectedTab, loading, batteryMark, chargeMark, powerRuns, emergency)}
         ${loading ? '' : this.renderNoDataNote(entity)}
         <div class="legend">
           <div class="legend-item">
@@ -734,10 +745,11 @@ class PowerOffTimelineCard extends HTMLElement {
             <span class="legend-dot" style="background:rgb(144 238 144);"></span>
             <span>Світло є</span>
           </div>
+          ${emergency ? this.renderEmergencyLegend() : ''}
         </div>
         ${battery || charge
-          ? this.renderStatusChips(nextOff, nextOn, battery, charge, grid)
-          : `<div class="next-line">${this.renderNextLine(nextOff, nextOn, loading, grid)}</div>`}
+          ? this.renderStatusChips(nextOff, nextOn, battery, charge, grid, emergency)
+          : `<div class="next-line">${this.renderNextLine(nextOff, nextOn, loading, grid, emergency)}</div>`}
         ${loading ? this.renderLoadingLine(shownQueue) : this.renderUpdatedLine(entity)}
       </div>
     `;
@@ -811,6 +823,32 @@ class PowerOffTimelineCard extends HTMLElement {
       }
     });
     return runs;
+  }
+
+  /**
+   * The registered accident of the home queue (`emergency_*` attributes of the config sensor, never of the
+   * view select), or null when there is none or `power_entity` says the power is on.
+   * `since` is when the power went off; `from` is the same in ms for the spiral (midnight when it began earlier).
+   * `ret` is the expected return, only while it is still ahead.
+   */
+  emergencyState(sensor, now, grid, powerRuns) {
+    const attrs = sensor.attributes || {};
+    const date = (iso) => {
+      const d = iso ? new Date(iso) : null;
+      return d && !Number.isNaN(d.getTime()) ? d : null;
+    };
+    const start = date(attrs.emergency_start);
+    if (!start || (grid && grid.on)) return null;
+    // The power sensor knows best when the power went off; the start POE registered is the fallback
+    const since = (grid && date(grid.since)) || start;
+    const run = grid ? powerRuns[powerRuns.length - 1] : null;
+    const ret = date(attrs.emergency_return);
+    return {
+      since,
+      from: run ? run.from : since.getTime(),
+      end: date(attrs.emergency_end),
+      ret: ret && ret > now ? ret : null,
+    };
   }
 
   /** Percent the battery is charged to: `charge_target` (number or entity), 100 when missing or invalid. */
@@ -967,8 +1005,8 @@ class PowerOffTimelineCard extends HTMLElement {
    * finishes and when the battery runs out. The coloured bar of a chip is the key for its mark on the spiral.
    * The small line says whether it fits: green with a margin, red with how much is missing.
    */
-  renderStatusChips(nextOff, nextOn, battery, charge, grid = null) {
-    const next = this.nextEvent(nextOff, nextOn, grid);
+  renderStatusChips(nextOff, nextOn, battery, charge, grid = null, emergency = null) {
+    const next = this.nextEvent(nextOff, nextOn, grid, emergency);
     const chip = (kind, color, big, small, state = '') =>
       `<div class="chip chip-${kind}${state ? ` ${state}` : ''}"><i class="chip-bar" style="background:${color}"></i><div><b>${big}</b><small>${small}</small></div></div>`;
     const powerColor = next.kind === 'on' || next.kind === 'back' ? 'rgb(144 238 144)' : 'rgb(255 182 193)';
@@ -1006,7 +1044,7 @@ class PowerOffTimelineCard extends HTMLElement {
     return `${this.isTomorrow(date) ? 'завтра ' : ''}${this.formatTime(date.toISOString())}`;
   }
 
-  renderSpiral(pattern, currentIndex, displayDate, entity, selectedTab, loading = false, battery = null, charge = null, powerRuns = []) {
+  renderSpiral(pattern, currentIndex, displayDate, entity, selectedTab, loading = false, battery = null, charge = null, powerRuns = [], emergency = null) {
     const SEGMENT_COLORS = {
       0: 'rgb(255 182 193)', // pink: outage
       1: 'rgb(144 238 144)', // light green: power on
@@ -1032,13 +1070,14 @@ class PowerOffTimelineCard extends HTMLElement {
       return this.createSpiralPath(radius(fromMin), radius(toMin), ARC_WIDTH + grow * 2, angle(fromMin), angle(toMin));
     };
 
+    // Past hours are dimmed only for today; for tomorrow everything is still ahead
+    const dimmed = (i) => (selectedTab === 'today' && Math.floor(i / 2) < now.getHours() ? 0.65 : 1);
+
     const segments = Array.from({length: 48}, (_, i) => {
       const slot = parseInt(pattern[i], 10);
       const color = SEGMENT_COLORS[slot] || SEGMENT_COLORS[1];
       const isCurrent = selectedTab === 'today' && i === currentIndex && !loading;
-      // Dim past hours only for today; for tomorrow everything is still ahead
-      let opacity = selectedTab === 'today' && Math.floor(i / 2) < now.getHours() ? 0.65 : 1;
-      if (loading) opacity = 0.3;
+      const opacity = loading ? 0.3 : dimmed(i);
       const path = (d, fill, extra = '') => `<path d="${d}" class="spiral-segment" style="fill:${fill};opacity:${opacity};" ${extra}></path>`;
 
       const start = i * 30;
@@ -1067,6 +1106,30 @@ class PowerOffTimelineCard extends HTMLElement {
       return path(arc(start, end), color, stroke);
     }).join('');
 
+    // The accident on the shown day, to the expected end (to now when it is overdue or unknown),
+    // cut into the same half-hour arcs as the segments under it
+    let hatch = '';
+    if (emergency) {
+      const dayStart = new Date(displayDate).setHours(0, 0, 0, 0);
+      const dayEnd = new Date(dayStart).setHours(24, 0, 0, 0);
+      const onDay = (ms) => {
+        if (ms <= dayStart) return 0;
+        return ms >= dayEnd ? 1440 : minutes(ms);
+      };
+      const from = onDay(emergency.from);
+      const to = onDay((emergency.end > now ? emergency.end : now).getTime());
+      const pieces = [];
+      for (let i = Math.floor(from / 30); i * 30 < to; i += 1) {
+        const start = Math.max(from, i * 30);
+        const end = Math.min(to, i * 30 + 30);
+        const grow = selectedTab === 'today' && i === currentIndex ? 2.5 : 0;
+        if (end > start) {
+          pieces.push(`<path d="${arc(start, end, grow)}" class="emergency-hatch" style="fill:url(#${this._hatchId});opacity:${dimmed(i)};" data-from="${start}" data-to="${end}"></path>`);
+        }
+      }
+      if (pieces.length) hatch = this.renderHatchPattern() + pieces.join('');
+    }
+
     const hourLabels = Array.from({length: 24}, (_, hour) => {
       const index = hour * 2;
       const angle = ANGLE_STEP * index;
@@ -1094,6 +1157,7 @@ class PowerOffTimelineCard extends HTMLElement {
         <g transform="translate(235,235)">
           ${centerCircle}
           ${segments}
+          ${hatch}
           ${hourLabels}
           ${battery ? this.renderBatteryMark(battery.until) : ''}
           ${charge ? this.renderChargeMark(charge.done) : ''}
@@ -1103,6 +1167,24 @@ class PowerOffTimelineCard extends HTMLElement {
         </g>
       </svg>
     `;
+  }
+
+  renderHatchPattern() {
+    const { BASE, STRIPE, WIDTH, PERIOD } = HATCH;
+    return `<defs><pattern id="${this._hatchId}" patternUnits="userSpaceOnUse" width="${PERIOD}" height="${PERIOD}" patternTransform="rotate(45)">`
+      + `<rect width="${PERIOD}" height="${PERIOD}" fill="${BASE}"></rect>`
+      + `<rect width="${WIDTH}" height="${PERIOD}" fill="${STRIPE}"></rect></pattern></defs>`;
+  }
+
+  /** The legend item of the accident hatch, with the same stripes on its dot. */
+  renderEmergencyLegend() {
+    const { BASE, STRIPE, WIDTH, PERIOD } = HATCH;
+    const stripes = `repeating-linear-gradient(45deg, ${STRIPE} 0 ${WIDTH}px, ${BASE} ${WIDTH}px ${PERIOD}px)`;
+    return `
+      <div class="legend-item legend-emergency">
+        <span class="legend-dot" style="background:${stripes};"></span>
+        <span>Аварія</span>
+      </div>`;
   }
 
   createSpiralPath(startRadius, endRadius, width, startAngle, endAngle) {
@@ -1129,28 +1211,40 @@ class PowerOffTimelineCard extends HTMLElement {
    *   "Наступне відключення: 09:00 – 11:00" (next outage) while power is on;
    *   "Світло з'явиться о 11:00" (power returns at) while it is off;
    *   "завтра" (tomorrow) before the time when the event is not today.
-   * With `grid` (the real power sensor) a disagreement with the schedule is said instead.
+   * With `grid` (the real power sensor) a disagreement with the schedule is said instead,
+   * and with `emergency` (a registered accident) what it promises.
    */
-  renderNextLine(nextOff, nextOn, loading, grid = null) {
+  renderNextLine(nextOff, nextOn, loading, grid = null, emergency = null) {
     if (loading) {
       return 'Наступне відключення: …';
     }
-    return this.nextEvent(nextOff, nextOn, grid).line;
+    return this.nextEvent(nextOff, nextOn, grid, emergency).line;
   }
 
   /** The next event as { kind, label, value, line }: `line` is the sentence, `label` and `value` feed a chip. */
-  nextEvent(nextOff, nextOn, grid = null) {
+  nextEvent(nextOff, nextOn, grid = null, emergency = null) {
     const off = nextOff ? new Date(nextOff) : null;
     let on = nextOn ? new Date(nextOn) : null;
     const valid = (d) => d && !Number.isNaN(d.getTime());
     const when = (d) => this.formatWhen(d);
+    // `line` is `value` and `label` in one sentence
+    const actual = (kind, value, label) => (
+      { kind, label, value, line: `<b>${value}</b> · ${label.charAt(0).toLowerCase()}${label.slice(1)}` }
+    );
+    if (emergency) {
+      const { since, end, ret } = emergency;
+      const off = `Світла немає з ${this.formatPast(since)}`;
+      if (ret) {
+        const scheduleFollows = end && end.getTime() !== ret.getTime();
+        const label = scheduleFollows ? `Аварія до ${this.formatPast(end)}, далі графік` : `Аварія, ${off.toLowerCase()}`;
+        return actual('emergency', `Увімкнуть о ${when(ret)}`, label);
+      }
+      const label = end ? `Аварія, обіцяли о ${this.formatPast(end)}` : 'Аварія, час увімкнення невідомий';
+      return actual('emergency', off, label);
+    }
     if (grid) {
       const now = new Date();
       const ahead = valid(on) && on > now ? on : null;
-      // `line` is `value` and `label` in one sentence
-      const actual = (kind, value, label) => (
-        { kind, label, value, line: `<b>${value}</b> · ${label.charAt(0).toLowerCase()}${label.slice(1)}` }
-      );
       if (!grid.on && !(grid.scheduledOff && ahead)) {
         const since = new Date(grid.since);
         const from = valid(since) && since.toDateString() === now.toDateString() ? ` з ${this.formatTime(grid.since)}` : '';
@@ -1177,6 +1271,16 @@ class PowerOffTimelineCard extends HTMLElement {
       return { kind: 'off', label: 'Наступне відключення', value: when(off), line: `Наступне відключення: <b>${when(off)}</b>` };
     }
     return { kind: 'off', label: 'Найближчі відключення', value: 'немає', line: 'Найближчих відключень немає' };
+  }
+
+  /** Like formatWhen, for a moment that may be behind: "вчора" (yesterday) or the date in front then. */
+  formatPast(date) {
+    const today = new Date().setHours(0, 0, 0, 0);
+    if (date.getTime() >= today) return this.formatWhen(date);
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const day = date >= yesterday ? 'вчора' : date.toLocaleDateString('uk', {day: '2-digit', month: '2-digit'});
+    return `${day} ${this.formatTime(date.toISOString())}`;
   }
 
   isTomorrow(date) {
