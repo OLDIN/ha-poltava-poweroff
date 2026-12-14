@@ -3,7 +3,8 @@
   "name": "Poltava Power Offline",
   "after_dependencies": [
     "frontend",
-    "lovelace"
+    "lovelace",
+    "recorder"
   ],
   "codeowners": [
     "@tsdaemon",
