@@ -163,7 +163,7 @@ The schedule is cached on disk (`.storage/poltava_poweroff.<entry_id>`) by **dat
 - after a Home Assistant restart the schedule is restored from cache even if the site is still down;
 - at midnight tomorrow's schedule becomes today's automatically, without contacting the site.
 
-The card shows an orange banner when it is displaying a cached schedule, and a "Графік оновлено …" (schedule updated) line with the time the schedule last **changed**. Hover it (or tap on a phone) to see when the site was last checked successfully and why the last attempt failed.
+The card shows an orange banner when it is displaying a cached schedule, and a "Графік оновлено …" (schedule updated) line with the time the schedule last **changed**. Hover it (or tap on a phone) to see what that change was, when the site was last checked successfully and why the last attempt failed. The change is shown outage by outage, only what differs: *«20:00 → 20:30–22:30, почнеться на 30 хв пізніше»*, *«скасовано»*, *«нове відключення»*; green means more light than before, red less. A newly published day lists its outages. The same data is in the `schedule_last_change` attribute (`date`, `type` `published`/`changed`, `before`/`after` periods in hours); it survives a restart and works for the queue picked in the card too.
 
 ![Site is down](https://raw.githubusercontent.com/OLDIN/ha-poltava-poweroff/main/pics/card_site_down.png)
 
