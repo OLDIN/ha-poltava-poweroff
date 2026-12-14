@@ -37,6 +37,9 @@ const SPIRAL = { ARC_WIDTH: 45, INITIAL_RADIUS: 35, RADIUS_STEP: 2.3 };
 // How long the battery mark glides to its new spot when the forecast changes.
 const BATTERY_MARK_ANIM_MS = 1200;
 
+// A gap in the power sensor shorter than this is a drop-out (a device reconnecting), not an unknown stretch.
+const POWER_BLIP_MS = 5 * 60 * 1000;
+
 const QUEUES = ['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2', '5.1', '5.2', '6.1', '6.2'];
 
 const CARD_STYLES = `
@@ -284,6 +287,7 @@ const EDITOR_LABELS = {
   charge_entity: 'Час до повного заряду',
   charge_soc_entity: 'Сенсор заряду, %',
   charge_target: 'Заряджати до, %',
+  power_entity: 'Наявність світла',
   auto_tomorrow: 'Автоматично перемикати на «Завтра»',
 };
 const EDITOR_HELPERS = {
@@ -302,6 +306,9 @@ const EDITOR_HELPERS = {
   charge_target:
     'До скількох відсотків заряджати: сутність, наприклад повзунок input_number. '
     + 'Порожньо: 100. Число можна вказати в YAML (charge_target: 80).',
+  power_entity:
+    'Необов\'язково. Датчик, який бачить, чи є світло насправді (увімкнено — є). '
+    + 'Коли він розходиться з графіком, картка покаже те, що є зараз.',
   auto_tomorrow: 'Коли сьогоднішні відключення минули, показувати графік на завтра.',
 };
 
@@ -356,6 +363,7 @@ class PowerOffTimelineCard extends HTMLElement {
         { name: 'charge_entity', selector: { entity: { filter: { domain: 'sensor' } } } },
         { name: 'charge_soc_entity', selector: { entity: { filter: { domain: 'sensor' } } } },
         { name: 'charge_target', selector: { entity: { filter: { domain: ['input_number', 'number', 'sensor'] } } } },
+        { name: 'power_entity', selector: { entity: { filter: { domain: 'binary_sensor' } } } },
         { name: 'auto_tomorrow', default: true, selector: { boolean: {} } },
       ],
       computeLabel: (schema) => EDITOR_LABELS[schema.name],
@@ -384,6 +392,9 @@ class PowerOffTimelineCard extends HTMLElement {
     this._showDetails = false;
     this._queueEntityId = null;
     this._lastBatteryState = undefined;
+    this._lastPowerState = undefined;
+    this._powerHistory = null;
+    this._powerHistoryKey = null;
     // In the card editor setConfig is called on every change: redraw the preview right away
     if (this.card && this._hass) this.hass = this._hass;
   }
@@ -420,11 +431,14 @@ class PowerOffTimelineCard extends HTMLElement {
     const queueObj = queueId ? hass.states[queueId] : undefined;
     const batteryObj = this.config.battery_entity ? hass.states[this.config.battery_entity] : undefined;
     const chargeObjs = this.chargeStates(hass);
+    const powerObj = this.config.power_entity ? hass.states[this.config.power_entity] : undefined;
+    this.loadPowerHistory(hass, powerObj);
     if (
       this.card &&
       stateObj === this._lastState &&
       queueObj === this._lastQueueState &&
       batteryObj === this._lastBatteryState &&
+      powerObj === this._lastPowerState &&
       chargeObjs.length === (this._lastChargeStates || []).length &&
       chargeObjs.every((obj, i) => obj === this._lastChargeStates[i]) &&
       Date.now() - this._lastRenderAt < 60000
@@ -435,6 +449,7 @@ class PowerOffTimelineCard extends HTMLElement {
     this._lastQueueState = queueObj;
     this._lastBatteryState = batteryObj;
     this._lastChargeStates = chargeObjs;
+    this._lastPowerState = powerObj;
 
     if (!this.card) {
       this.buildSkeleton();
@@ -448,6 +463,31 @@ class PowerOffTimelineCard extends HTMLElement {
     const { charge_entity: charge, charge_soc_entity: soc, charge_target: target } = this.config;
     if (!charge) return [];
     return [charge, soc, typeof target === 'string' ? target : undefined].map((id) => (id ? hass.states[id] : undefined));
+  }
+
+  /**
+   * Today's past states of `power_entity` from the recorder. Asked again only when the sensor or the day
+   * changes. Without the recorder the card paints the current state alone.
+   */
+  loadPowerHistory(hass, powerObj) {
+    if (!powerObj || typeof hass.callWS !== 'function') return;
+    const id = this.config.power_entity;
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    const key = `${id}|${midnight.getTime()}|${powerObj.state}|${powerObj.last_changed}`;
+    if (key === this._powerHistoryKey) return;
+    this._powerHistoryKey = key;
+    hass.callWS({
+      type: 'history/history_during_period',
+      start_time: midnight.toISOString(),
+      entity_ids: [id],
+      minimal_response: true,
+      no_attributes: true,
+    }).then((result) => {
+      if (key !== this._powerHistoryKey) return; // an older answer than the latest question
+      this._powerHistory = { id, rows: (result && result[id]) || [] };
+      this.updateTimeline();
+    }).catch(() => {});
   }
 
   buildSkeleton() {
@@ -648,14 +688,31 @@ class PowerOffTimelineCard extends HTMLElement {
       });
     }
 
+    // What the home really has had today and has now; the sensor knows nothing about other queues.
+    const isHome = !loading && shownQueue === this._homeQueue;
+    const grid = isHome ? this.gridState() : null;
+    const powerRuns = isHome ? this.powerRuns(now) : [];
+    if (grid) {
+      // After a drop-out or a restart `last_changed` is late: the history knows when this stretch began.
+      // One that reaches back to midnight began at an unknown time.
+      const run = powerRuns[powerRuns.length - 1];
+      if (run) grid.since = run.from > new Date(now).setHours(0, 0, 0, 0) ? new Date(run.from).toISOString() : null;
+      const nowSlot = now.getHours() * 2 + (now.getMinutes() >= 30 ? 1 : 0);
+      grid.scheduledOff = this.buildPattern(todayPeriods)[nowSlot] === '0';
+      grid.scheduleKnown = attrs.today_known !== false;
+    }
+    // Off against the schedule: nothing says when the power returns.
+    const returnUnknown = Boolean(grid && !grid.on && !grid.scheduledOff);
+
     // The battery powers the home, so it is shown only for the home queue.
     const battery = !loading && shownQueue === this._homeQueue
-      ? this.batteryForecast(now, (sensor.attributes || {}).next_on)
+      ? this.batteryForecast(now, returnUnknown ? null : (sensor.attributes || {}).next_on)
       : null;
+    if (battery) battery.returnUnknown = returnUnknown;
     // The "battery empty" mark goes on the tab of the day the battery runs out.
     const batteryMark = battery && battery.until.toDateString() === displayDate.toDateString() ? battery : null;
     // Charging: the blue mark goes on the tab of the day it finishes; the "light until" comparison needs the power on.
-    const powerOn = /^(on|power on)$/i.test(String(sensor.state).trim());
+    const powerOn = grid ? grid.on : /^(on|power on)$/i.test(String(sensor.state).trim());
     const charge = !loading && this.config.charge_entity && shownQueue === this._homeQueue
       ? this.chargeForecast(now, (sensor.attributes || {}).next_off, powerOn)
       : null;
@@ -666,7 +723,7 @@ class PowerOffTimelineCard extends HTMLElement {
       <div class="spiral-wrapper">
         ${this.renderViewBanner(queueObj, shownQueue)}
         ${loading ? '' : this.renderStaleBanner(entity)}
-        ${this.renderSpiral(pattern, currentIndex, displayDate, viewEntity, this.selectedTab, loading, batteryMark, chargeMark)}
+        ${this.renderSpiral(pattern, currentIndex, displayDate, viewEntity, this.selectedTab, loading, batteryMark, chargeMark, powerRuns)}
         ${loading ? '' : this.renderNoDataNote(entity)}
         <div class="legend">
           <div class="legend-item">
@@ -679,8 +736,8 @@ class PowerOffTimelineCard extends HTMLElement {
           </div>
         </div>
         ${battery || charge
-          ? this.renderStatusChips(nextOff, nextOn, battery, charge)
-          : `<div class="next-line">${this.renderNextLine(nextOff, nextOn, loading)}</div>`}
+          ? this.renderStatusChips(nextOff, nextOn, battery, charge, grid)
+          : `<div class="next-line">${this.renderNextLine(nextOff, nextOn, loading, grid)}</div>`}
         ${loading ? this.renderLoadingLine(shownQueue) : this.renderUpdatedLine(entity)}
       </div>
     `;
@@ -712,6 +769,48 @@ class PowerOffTimelineCard extends HTMLElement {
   batteryHours() {
     const id = this.config.battery_entity;
     return parseDurationHours(id && this._hass.states[id]);
+  }
+
+  /** What `power_entity` reports: { on, since }, or null when not set, unavailable or unknown. */
+  gridState() {
+    const id = this.config.power_entity;
+    const obj = id && this._hass.states[id];
+    if (!obj || (obj.state !== 'on' && obj.state !== 'off')) return null;
+    return { on: obj.state === 'on', since: obj.last_changed };
+  }
+
+  /**
+   * Stretches of today with a known power state, [{ on, from, to }] in ms: the recorded ones,
+   * then the current one. A short drop-out of the sensor does not break a stretch.
+   */
+  powerRuns(now) {
+    const id = this.config.power_entity;
+    const obj = id && this._hass.states[id];
+    const changed = obj ? Date.parse(obj.last_changed) : NaN;
+    if (Number.isNaN(changed)) return [];
+
+    const rows = this._powerHistory && this._powerHistory.id === id ? this._powerHistory.rows : [];
+    const points = rows.map((r) => ({ state: r.s, t: r.lu * 1000 })).filter((p) => p.t < changed);
+    points.push({ state: obj.state, t: changed });
+
+    const known = (p) => Boolean(p) && (p.state === 'on' || p.state === 'off');
+    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    const runs = [];
+    points.forEach((point, i) => {
+      const next = points[i + 1];
+      const from = Math.max(point.t, midnight);
+      const to = Math.min(next ? next.t : now.getTime(), now.getTime());
+      const last = runs[runs.length - 1];
+      const adjacent = last && last.to >= from;
+      if (known(point)) {
+        const on = point.state === 'on';
+        if (adjacent && last.on === on) last.to = to;
+        else runs.push({ on, from, to });
+      } else if (adjacent && known(next) && next.t - point.t < POWER_BLIP_MS) {
+        last.to = to;
+      }
+    });
+    return runs;
   }
 
   /** Percent the battery is charged to: `charge_target` (number or entity), 100 when missing or invalid. */
@@ -868,11 +967,12 @@ class PowerOffTimelineCard extends HTMLElement {
    * finishes and when the battery runs out. The coloured bar of a chip is the key for its mark on the spiral.
    * The small line says whether it fits: green with a margin, red with how much is missing.
    */
-  renderStatusChips(nextOff, nextOn, battery, charge) {
-    const next = this.nextEvent(nextOff, nextOn);
+  renderStatusChips(nextOff, nextOn, battery, charge, grid = null) {
+    const next = this.nextEvent(nextOff, nextOn, grid);
     const chip = (kind, color, big, small, state = '') =>
       `<div class="chip chip-${kind}${state ? ` ${state}` : ''}"><i class="chip-bar" style="background:${color}"></i><div><b>${big}</b><small>${small}</small></div></div>`;
-    const chips = [chip('next', next.kind === 'on' ? 'rgb(144 238 144)' : 'rgb(255 182 193)', next.value, next.label)];
+    const powerColor = next.kind === 'on' || next.kind === 'back' ? 'rgb(144 238 144)' : 'rgb(255 182 193)';
+    const chips = [chip('next', powerColor, next.value, next.label)];
     if (charge) {
       const small = charge.ok === null
         ? 'зарядка'
@@ -887,7 +987,9 @@ class PowerOffTimelineCard extends HTMLElement {
         chips.push(chip('battery', '#e53935', 'понад добу', 'заряду вистачить', 'ok'));
       } else {
         const big = `сяде о ${this.formatWhen(battery.until)}`;
-        if (!battery.target) {
+        if (battery.returnUnknown) {
+          chips.push(chip('battery', '#e53935', big, 'коли увімкнуть, невідомо'));
+        } else if (!battery.target) {
           chips.push(chip('battery', '#e53935', big, 'заряду вистачить', 'ok'));
         } else if (battery.ok) {
           chips.push(chip('battery', '#e53935', big, `запас ${this.formatSpan(battery.until - battery.target)}`, 'ok'));
@@ -904,7 +1006,7 @@ class PowerOffTimelineCard extends HTMLElement {
     return `${this.isTomorrow(date) ? 'завтра ' : ''}${this.formatTime(date.toISOString())}`;
   }
 
-  renderSpiral(pattern, currentIndex, displayDate, entity, selectedTab, loading = false, battery = null, charge = null) {
+  renderSpiral(pattern, currentIndex, displayDate, entity, selectedTab, loading = false, battery = null, charge = null, powerRuns = []) {
     const SEGMENT_COLORS = {
       0: 'rgb(255 182 193)', // pink: outage
       1: 'rgb(144 238 144)', // light green: power on
@@ -914,20 +1016,55 @@ class PowerOffTimelineCard extends HTMLElement {
     const ANGLE_STEP = (Math.PI * 2) / 24;
     const now = new Date();
 
+    // The stretches of today the power sensor vouches for, in minutes from midnight: they are painted
+    // as it really was, the rest is the schedule.
+    const minutes = (ms) => {
+      const d = new Date(ms);
+      return d.getHours() * 60 + d.getMinutes();
+    };
+    const live = selectedTab === 'today' && !loading
+      ? powerRuns.map((run) => ({ from: minutes(run.from), to: minutes(run.to), slot: Number(run.on) }))
+      : [];
+    // A path over any stretch of the day; a half-hour slot is the usual one. `grow` widens the band.
+    const arc = (fromMin, toMin, grow = 0) => {
+      const radius = (min) => INITIAL_RADIUS + (min / 30) * RADIUS_STEP + ARC_WIDTH - grow;
+      const angle = (min) => (min / 30) * ANGLE_STEP;
+      return this.createSpiralPath(radius(fromMin), radius(toMin), ARC_WIDTH + grow * 2, angle(fromMin), angle(toMin));
+    };
+
     const segments = Array.from({length: 48}, (_, i) => {
-      const startAngle = ANGLE_STEP * i;
-      const endAngle = ANGLE_STEP * (i + 1);
-      const startRadius = INITIAL_RADIUS + i * RADIUS_STEP + ARC_WIDTH;
-      const endRadius = INITIAL_RADIUS + (i + 1) * RADIUS_STEP + ARC_WIDTH;
-      const path = this.createSpiralPath(startRadius, endRadius, ARC_WIDTH, startAngle, endAngle);
       const slot = parseInt(pattern[i], 10);
       const color = SEGMENT_COLORS[slot] || SEGMENT_COLORS[1];
       const isCurrent = selectedTab === 'today' && i === currentIndex && !loading;
       // Dim past hours only for today; for tomorrow everything is still ahead
       let opacity = selectedTab === 'today' && Math.floor(i / 2) < now.getHours() ? 0.65 : 1;
       if (loading) opacity = 0.3;
+      const path = (d, fill, extra = '') => `<path d="${d}" class="spiral-segment" style="fill:${fill};opacity:${opacity};" ${extra}></path>`;
+
+      const start = i * 30;
+      const end = start + 30;
+      // Cut the slot where the sensor disagrees with the schedule: [from, to, colour, painted by the sensor]
+      const parts = [];
+      let cursor = start;
+      live.forEach((run) => {
+        const from = Math.max(cursor, run.from);
+        const to = Math.min(end, run.to);
+        const fill = SEGMENT_COLORS[run.slot];
+        if (to <= from || fill === color) return;
+        if (from > cursor) parts.push([cursor, from, color]);
+        parts.push([from, to, fill, true]);
+        cursor = to;
+      });
+      if (parts.length) {
+        if (end > cursor) parts.push([cursor, end, color]);
+        // A stroke would spill over the neighbouring minutes, so the current slot is widened instead
+        const grow = isCurrent ? 2.5 : 0;
+        return parts
+          .map(([from, to, fill, isLive]) => path(arc(from, to, grow), fill, isLive ? `data-live="${to - from}"` : ''))
+          .join('');
+      }
       const stroke = isCurrent ? `stroke="${SEGMENT_COLORS[slot] || 'rgb(144 238 144)'}" stroke-width="5"` : '';
-      return `<path d="${path}" class="spiral-segment" style="fill:${color};opacity:${opacity};" ${stroke}></path>`;
+      return path(arc(start, end), color, stroke);
     }).join('');
 
     const hourLabels = Array.from({length: 24}, (_, hour) => {
@@ -992,20 +1129,42 @@ class PowerOffTimelineCard extends HTMLElement {
    *   "Наступне відключення: 09:00 – 11:00" (next outage) while power is on;
    *   "Світло з'явиться о 11:00" (power returns at) while it is off;
    *   "завтра" (tomorrow) before the time when the event is not today.
+   * With `grid` (the real power sensor) a disagreement with the schedule is said instead.
    */
-  renderNextLine(nextOff, nextOn, loading) {
+  renderNextLine(nextOff, nextOn, loading, grid = null) {
     if (loading) {
       return 'Наступне відключення: …';
     }
-    return this.nextEvent(nextOff, nextOn).line;
+    return this.nextEvent(nextOff, nextOn, grid).line;
   }
 
   /** The next event as { kind, label, value, line }: `line` is the sentence, `label` and `value` feed a chip. */
-  nextEvent(nextOff, nextOn) {
+  nextEvent(nextOff, nextOn, grid = null) {
     const off = nextOff ? new Date(nextOff) : null;
-    const on = nextOn ? new Date(nextOn) : null;
+    let on = nextOn ? new Date(nextOn) : null;
     const valid = (d) => d && !Number.isNaN(d.getTime());
     const when = (d) => this.formatWhen(d);
+    if (grid) {
+      const now = new Date();
+      const ahead = valid(on) && on > now ? on : null;
+      // `line` is `value` and `label` in one sentence
+      const actual = (kind, value, label) => (
+        { kind, label, value, line: `<b>${value}</b> · ${label.charAt(0).toLowerCase()}${label.slice(1)}` }
+      );
+      if (!grid.on && !(grid.scheduledOff && ahead)) {
+        const since = new Date(grid.since);
+        const from = valid(since) && since.toDateString() === now.toDateString() ? ` з ${this.formatTime(grid.since)}` : '';
+        let label = grid.scheduledOff ? 'Час увімкнення невідомий' : 'За графіком світло є';
+        if (!grid.scheduleKnown) label = 'Графіка на сьогодні немає';
+        return actual('unplanned', `Світла немає${from}`, label);
+      }
+      if (grid.on && grid.scheduledOff) {
+        const label = ahead ? `За графіком відключення до ${when(ahead)}` : 'За графіком зараз відключення';
+        return actual('back', 'Світло є', label);
+      }
+      // Power is on as scheduled: a return time left over from the last poll means nothing
+      if (grid.on) on = ahead;
+    }
     if (valid(on) && (!valid(off) || on < off)) {
       return { kind: 'on', label: 'Світло з\'явиться', value: when(on), line: `Світло з'явиться о <b>${when(on)}</b>` };
     }
