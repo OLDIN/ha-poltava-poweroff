@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.3.1';
+const CARD_VERSION = '1.4.0';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -280,6 +280,22 @@ const CARD_STYLES = `
   .tooltip-row.ok ha-icon { color: #65a46f; }
   .tooltip-row.error { color: #ffb74d; overflow-wrap: anywhere; }
   .tooltip-row.error ha-icon { color: #ffa726; }
+  .tooltip-sep { height: 1px; margin: 9px -12px; background: var(--divider-color, #444); }
+
+  /* The last schedule change in the tooltip: only what changed; green = more light, red = less */
+  .diff-day + .diff-day { margin-top: 8px; }
+  .diff-title { font-weight: 600; margin-bottom: 2px; }
+  .diff-row { display: flex; align-items: center; gap: 6px; }
+  .diff-note + .diff-row, .diff-row + .diff-row { margin-top: 4px; }
+  .diff-bar { flex-shrink: 0; width: 4px; height: 14px; border-radius: 2px; background: rgb(255 182 193); }
+  .diff-bar.faded { opacity: 0.35; }
+  .diff-row s { color: var(--secondary-text-color, #9a9a9a); }
+  .diff-row mark { padding: 0 2px; border-radius: 3px; font-weight: 700; color: var(--primary-text-color); background: rgba(127, 127, 127, 0.22); }
+  .diff-row mark.good { background: rgba(144, 238, 144, 0.16); }
+  .diff-row mark.bad { background: rgba(255, 127, 124, 0.2); }
+  .diff-note { padding-left: 10px; color: var(--secondary-text-color, #a8a8a8); }
+  .diff-note.good { color: rgb(144 238 144); }
+  .diff-note.bad { color: #ff7f7c; }
 `;
 
 // Visual editor (HA's built-in form): labels and hints shown in the card editor
@@ -1336,7 +1352,8 @@ class PowerOffTimelineCard extends HTMLElement {
 
   /**
    * "Графік оновлено …" (schedule updated): when the schedule last CHANGED.
-   * The tooltip (hover / focus / tap) shows the last successful site check, the last attempt and the error.
+   * The tooltip (hover / focus / tap) shows what that change was, the last successful site check,
+   * the last attempt and the error.
    */
   renderUpdatedLine(entity) {
     const attrs = entity.attributes || {};
@@ -1353,6 +1370,10 @@ class PowerOffTimelineCard extends HTMLElement {
     if (attrs.last_error) {
       rows.push(`<div class="tooltip-row error"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span>${this.escape(attrs.last_error)}</span></div>`);
     }
+    const diff = this.renderScheduleDiff(attrs.schedule_last_change);
+    if (diff) {
+      rows.unshift(`${diff}<div class="tooltip-sep"></div>`);
+    }
     return `
       <div class="updated-wrap${this._showDetails ? ' open' : ''}">
         <button type="button" class="updated-line" data-action="toggle-details" aria-describedby="pot-updated-tooltip" aria-expanded="${this._showDetails}">
@@ -1360,6 +1381,155 @@ class PowerOffTimelineCard extends HTMLElement {
         </button>
         <div class="updated-tooltip" id="pot-updated-tooltip" role="tooltip">${rows.join('')}</div>
       </div>`;
+  }
+
+  /**
+   * The last schedule change (attribute schedule_last_change), day by day. A published day lists its
+   * outages; a changed day shows only the outages that moved, were cancelled or added.
+   */
+  renderScheduleDiff(changes) {
+    if (!Array.isArray(changes)) {
+      return '';
+    }
+    const hours = (list) =>
+      (Array.isArray(list) ? list : [])
+        .map((p) => [Number(p?.start), Number(p?.end) === 0 ? 24 : Number(p?.end)])
+        .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end));
+    return changes
+      .map((change) => {
+        const label = this.diffDayLabel(change?.date);
+        if (!label) {
+          return '';
+        }
+        const after = hours(change.after);
+        if (change.type === 'published') {
+          const rows = after.length
+            ? after.map((p) => this.diffRow(this.formatRange(p))).join('')
+            : '<div class="diff-note">без відключень</div>';
+          return `<div class="diff-day"><div class="diff-title">${label}: графік опубліковано</div>${rows}</div>`;
+        }
+        const rows = this.diffSegments(hours(change.before), after).map((seg) => this.renderDiffSegment(seg)).join('');
+        return rows ? `<div class="diff-day"><div class="diff-title">${label}</div>${rows}</div>` : '';
+      })
+      .join('');
+  }
+
+  /**
+   * Outages that differ between two lists of [start, end] hours, grouped by overlap:
+   * shift (one became one), added, removed, regroup (split / merge). Identical outages are dropped.
+   */
+  diffSegments(before, after) {
+    const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+    const overlaps = (a, b) => a[0] < b[1] && b[0] < a[1];
+    const old = before.filter((a) => !after.some((b) => same(a, b)));
+    const neu = after.filter((b) => !before.some((a) => same(a, b)));
+    const usedOld = new Set();
+    const usedNew = new Set();
+    const groups = [];
+    const collect = (group, side, index) => {
+      if (side === 'old') {
+        group.before.push(old[index]);
+        neu.forEach((n, j) => {
+          if (!usedNew.has(j) && overlaps(old[index], n)) {
+            usedNew.add(j);
+            collect(group, 'new', j);
+          }
+        });
+      } else {
+        group.after.push(neu[index]);
+        old.forEach((o, k) => {
+          if (!usedOld.has(k) && overlaps(o, neu[index])) {
+            usedOld.add(k);
+            collect(group, 'old', k);
+          }
+        });
+      }
+    };
+    old.forEach((_, i) => {
+      if (!usedOld.has(i)) {
+        usedOld.add(i);
+        const group = { before: [], after: [] };
+        collect(group, 'old', i);
+        groups.push(group);
+      }
+    });
+    neu.forEach((n, j) => {
+      if (!usedNew.has(j)) {
+        groups.push({ before: [], after: [n] });
+      }
+    });
+    const byStart = (a, b) => a[0] - b[0];
+    return groups
+      .map(({ before: b, after: a }) => {
+        b.sort(byStart);
+        a.sort(byStart);
+        let kind = 'regroup';
+        if (!b.length) kind = 'added';
+        else if (!a.length) kind = 'removed';
+        else if (b.length === 1 && a.length === 1) kind = 'shift';
+        return { kind, before: b, after: a };
+      })
+      .sort((x, y) => Math.min(...[...x.before, ...x.after].map((p) => p[0])) - Math.min(...[...y.before, ...y.after].map((p) => p[0])));
+  }
+
+  renderDiffSegment({ kind, before, after }) {
+    const length = (list) => list.reduce((sum, [start, end]) => sum + (end - start), 0);
+    const delta = length(after) - length(before); // hours without light added (+) or given back (-)
+    const tone = delta > 0 ? 'bad' : delta < 0 ? 'good' : '';
+    const span = (h) => this.formatSpan(Math.abs(h) * 3600000);
+    const note = (text, cls) => `<div class="diff-note${cls ? ` ${cls}` : ''}">${text}</div>`;
+    const mark = (text, cls) => `<mark${cls ? ` class="${cls}"` : ''}>${text}</mark>`;
+    const range = (list) => list.map((p) => this.formatRange(p)).join(', ');
+    if (kind === 'added') {
+      return this.diffRow(mark(range(after), 'bad')) + note('нове відключення', 'bad');
+    }
+    if (kind === 'removed') {
+      return this.diffRow(`<s>${range(before)}</s>`, true) + note('скасовано', 'good');
+    }
+    if (kind === 'shift') {
+      const [[s0, e0]] = before;
+      const [[s1, e1]] = after;
+      const hm = (h) => this.formatHour(h);
+      let text = `<s>${range(before)}</s> → ${mark(range(after), tone)}`;
+      if (e0 === e1) text = `<s>${hm(s0)}</s> → ${mark(hm(s1), tone)}–${hm(e1)}`;
+      else if (s0 === s1) text = `${hm(s0)}–<s>${hm(e0)}</s> → ${mark(hm(e1), tone)}`;
+      const parts = [];
+      if (s0 !== s1) parts.push(`почнеться на ${span(s1 - s0)} ${s1 > s0 ? 'пізніше' : 'раніше'}`);
+      if (e0 !== e1) parts.push(`закінчиться на ${span(e1 - e0)} ${e1 > e0 ? 'пізніше' : 'раніше'}`);
+      return this.diffRow(text) + note(parts.join(', '), tone);
+    }
+    const summary = delta ? `без світла на ${span(delta)} ${delta > 0 ? 'більше' : 'менше'}` : 'змінено';
+    return this.diffRow(`<s>${range(before)}</s> → ${mark(range(after), tone)}`) + note(summary, tone);
+  }
+
+  diffRow(html, faded = false) {
+    return `<div class="diff-row"><i class="diff-bar${faded ? ' faded' : ''}"></i><span>${html}</span></div>`;
+  }
+
+  /** "Сьогодні, 14.12" / "Завтра, 15.12" / "Вчора, 13.12" / "16.12" for a YYYY-MM-DD date, relative to now. */
+  diffDayLabel(value) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? ''));
+    if (!match) {
+      return '';
+    }
+    const [, y, m, d] = match;
+    const day = new Date(Number(y), Number(m) - 1, Number(d));
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const offset = Math.round((day - today) / 86400000); // round: DST days are 23 or 25 hours
+    const name = { '-1': 'Вчора', 0: 'Сьогодні', 1: 'Завтра' }[offset];
+    return name ? `${name}, ${d}.${m}` : `${d}.${m}`;
+  }
+
+  /** Hours since midnight as HH:MM; 24 stays "24:00". */
+  formatHour(hours) {
+    const total = Math.round(hours * 60);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+  }
+
+  formatRange([start, end]) {
+    return `${this.formatHour(start)}–${this.formatHour(end)}`;
   }
 
   formatDateTime(value) {

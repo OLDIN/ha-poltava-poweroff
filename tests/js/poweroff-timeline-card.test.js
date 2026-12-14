@@ -928,6 +928,101 @@ describe('PowerOffTimelineCard', () => {
     });
   });
 
+  describe('Schedule diff tooltip', () => {
+    const day = (offset) => {
+      const d = new Date();
+      d.setDate(d.getDate() + offset);
+      const p = (n) => String(n).padStart(2, '0');
+      return { iso: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`, label: `${p(d.getDate())}.${p(d.getMonth() + 1)}` };
+    };
+    const P = (start, end) => ({ start, end });
+    const changed = (before, after, offset = 0) => [{ date: day(offset).iso, type: 'changed', before, after }];
+    const now = new Date().toISOString(); // one timestamp, so tooltips compare equal
+    const show = (changes) => {
+      const base = mockHass.states['sensor.power_state'];
+      card.hass = {
+        states: {
+          'sensor.power_state': {
+            ...base,
+            attributes: {
+              ...base.attributes,
+              schedule_changed_at: now,
+              last_success_at: now,
+              last_attempt_at: now,
+              ...(changes === undefined ? {} : { schedule_last_change: changes }),
+            },
+          },
+        },
+      };
+      return card.content.querySelector('.updated-tooltip');
+    };
+    const note = (tooltip, text) => [...tooltip.querySelectorAll('.diff-note')].find((el) => el.textContent === text);
+
+    beforeEach(() => {
+      card.setConfig({ entity: 'sensor.power_state' });
+    });
+
+    it('shows only the moved start, as good news', () => {
+      const tip = show(changed([P(9, 11.5), P(20, 22.5)], [P(9, 11.5), P(20.5, 22.5)]));
+      expect(tip.textContent).toContain(`Сьогодні, ${day(0).label}`);
+      expect(tip.textContent).toContain('20:00');
+      expect(tip.textContent).toContain('20:30–22:30');
+      expect(tip.textContent).not.toContain('09:00'); // the unchanged outage is not listed
+      expect(note(tip, 'почнеться на 30 хв пізніше').classList.contains('good')).toBe(true);
+      expect(tip.textContent).toMatch(/Дані з сайту отримано/); // freshness rows stay
+    });
+
+    it('a later end is bad news, a shift of the same length is neutral', () => {
+      let tip = show(changed([P(20, 22.5)], [P(20, 23)]));
+      expect(note(tip, 'закінчиться на 30 хв пізніше').classList.contains('bad')).toBe(true);
+      tip = show(changed([P(20, 22)], [P(21, 23)]));
+      const shifted = note(tip, 'почнеться на 1 год пізніше, закінчиться на 1 год пізніше');
+      expect(shifted.classList.contains('good')).toBe(false);
+      expect(shifted.classList.contains('bad')).toBe(false);
+    });
+
+    it('shows cancelled and new outages; an end at midnight is 24:00', () => {
+      let tip = show(changed([P(9, 11.5), P(14, 16)], [P(14, 16), P(23.5, 0)]));
+      expect(tip.textContent).toContain('09:00–11:30');
+      expect(note(tip, 'скасовано').classList.contains('good')).toBe(true);
+      expect(tip.textContent).toContain('23:30–24:00');
+      expect(note(tip, 'нове відключення').classList.contains('bad')).toBe(true);
+      expect(tip.textContent).not.toContain('14:00');
+      tip = show(changed([P(22, 0)], [P(22.5, 0)]));
+      expect(note(tip, 'почнеться на 30 хв пізніше').classList.contains('good')).toBe(true);
+    });
+
+    it('sums up a split outage', () => {
+      const tip = show(changed([P(20, 23)], [P(20, 21), P(22, 23)]));
+      expect(tip.textContent).toContain('20:00–21:00, 22:00–23:00');
+      expect(note(tip, 'без світла на 1 год менше').classList.contains('good')).toBe(true);
+    });
+
+    it('tells a published day from a changed one', () => {
+      let tip = show([{ date: day(1).iso, type: 'published', before: [], after: [P(1, 4), P(15, 18.5)] }]);
+      expect(tip.textContent).toContain(`Завтра, ${day(1).label}: графік опубліковано`);
+      expect(tip.textContent).toContain('01:00–04:00');
+      expect(tip.textContent).toContain('15:00–18:30');
+      tip = show([{ date: day(1).iso, type: 'published', before: [], after: [] }]);
+      expect(note(tip, 'без відключень')).toBeDefined();
+    });
+
+    it('labels the day from its date at render time', () => {
+      expect(show(changed([P(20, 22)], [P(20, 21)], -1)).textContent).toContain(`Вчора, ${day(-1).label}`);
+      const later = show(changed([P(20, 22)], [P(20, 21)], 3)).textContent;
+      expect(later).toContain(day(3).label);
+      expect(later).not.toMatch(/Сьогодні|Завтра|Вчора/);
+    });
+
+    it('without a change the tooltip is as before', () => {
+      const plain = show(undefined);
+      expect(plain.querySelector('.tooltip-sep')).toBeNull();
+      const text = plain.textContent;
+      expect(show([]).textContent).toBe(text);
+      expect(show('junk').textContent).toBe(text);
+    });
+  });
+
   describe('Queue switcher (select entity)', () => {
     let calls;
     const selectState = (option, extra = {}) => ({
