@@ -448,8 +448,6 @@ class PowerOffTimelineCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    // Pastel green/red text is unreadable on a light background: darker shades in a light theme
-    this.classList.toggle('pot-light', hass.themes?.darkMode === false);
 
     // hass is set on EVERY state change of any entity in HA. Re-render only when our
     // entities changed, or once a minute (so the current-time marker moves).
@@ -776,6 +774,7 @@ class PowerOffTimelineCard extends HTMLElement {
         ${loading ? this.renderLoadingLine(shownQueue) : this.renderUpdatedLine(entity)}
       </div>
     `;
+    this.updateTone();
     this.animateBatteryMark();
   }
 
@@ -1398,31 +1397,33 @@ class PowerOffTimelineCard extends HTMLElement {
     if (!Array.isArray(changes)) {
       return '';
     }
-    const hours = (list) =>
+    // Whole minutes: hours come as h + m/60 floats, and float noise must not read as a change
+    const minutes = (list) =>
       (Array.isArray(list) ? list : [])
         .map((p) => [Number(p?.start), Number(p?.end) === 0 ? 24 : Number(p?.end)])
-        .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end));
+        .filter(([start, end]) => Number.isFinite(start) && Number.isFinite(end))
+        .map(([start, end]) => [Math.round(start * 60), Math.round(end * 60)]);
     return changes
       .map((change) => {
         const label = this.diffDayLabel(change?.date);
         if (!label) {
           return '';
         }
-        const after = hours(change.after);
+        const after = minutes(change.after);
         if (change.type === 'published') {
           const rows = after.length
             ? after.map((p) => this.diffRow(this.formatRange(p))).join('')
             : '<div class="diff-note">без відключень</div>';
           return `<div class="diff-day"><div class="diff-title">${label}: графік опубліковано</div>${rows}</div>`;
         }
-        const rows = this.diffSegments(hours(change.before), after).map((seg) => this.renderDiffSegment(seg)).join('');
+        const rows = this.diffSegments(minutes(change.before), after).map((seg) => this.renderDiffSegment(seg)).join('');
         return rows ? `<div class="diff-day"><div class="diff-title">${label}</div>${rows}</div>` : '';
       })
       .join('');
   }
 
   /**
-   * Outages that differ between two lists of [start, end] hours, grouped by overlap:
+   * Outages that differ between two lists of [start, end] minutes, grouped by overlap:
    * shift (one became one), added, removed, regroup (split / merge). Identical outages are dropped.
    */
   diffSegments(before, after) {
@@ -1481,9 +1482,9 @@ class PowerOffTimelineCard extends HTMLElement {
 
   renderDiffSegment({ kind, before, after }) {
     const length = (list) => list.reduce((sum, [start, end]) => sum + (end - start), 0);
-    const delta = length(after) - length(before); // hours without light added (+) or given back (-)
+    const delta = length(after) - length(before); // minutes without light added (+) or given back (-)
     const tone = delta > 0 ? 'bad' : delta < 0 ? 'good' : '';
-    const span = (h) => this.formatSpan(Math.abs(h) * 3600000);
+    const span = (min) => this.formatSpan(Math.abs(min) * 60000);
     const note = (text, cls) => `<div class="diff-note${cls ? ` ${cls}` : ''}">${text}</div>`;
     const mark = (text, cls) => `<mark${cls ? ` class="${cls}"` : ''}>${text}</mark>`;
     const range = (list) => list.map((p) => this.formatRange(p)).join(', ');
@@ -1496,7 +1497,7 @@ class PowerOffTimelineCard extends HTMLElement {
     if (kind === 'shift') {
       const [[s0, e0]] = before;
       const [[s1, e1]] = after;
-      const hm = (h) => this.formatHour(h);
+      const hm = (min) => this.formatMinutes(min);
       let text = `<s>${range(before)}</s> → ${mark(range(after), tone)}`;
       if (e0 === e1) text = `<s>${hm(s0)}</s> → ${mark(hm(s1), tone)}–${hm(e1)}`;
       else if (s0 === s1) text = `${hm(s0)}–<s>${hm(e0)}</s> → ${mark(hm(e1), tone)}`;
@@ -1528,15 +1529,41 @@ class PowerOffTimelineCard extends HTMLElement {
     return name ? `${name}, ${d}.${m}` : `${d}.${m}`;
   }
 
-  /** Hours since midnight as HH:MM; 24 stays "24:00". */
-  formatHour(hours) {
-    const total = Math.round(hours * 60);
+  /** Minutes since midnight as HH:MM; the end of the day stays "24:00". */
+  formatMinutes(total) {
     const pad = (n) => String(n).padStart(2, '0');
     return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
   }
 
   formatRange([start, end]) {
-    return `${this.formatHour(start)}–${this.formatHour(end)}`;
+    return `${this.formatMinutes(start)}–${this.formatMinutes(end)}`;
+  }
+
+  /**
+   * Pastel green/red text is unreadable on a light background: darker shades when the tooltip is light.
+   * Judged by the tooltip's real colour, because HA reports darkMode=false for a dark theme without modes.
+   */
+  updateTone() {
+    const tooltip = this.content?.querySelector('.updated-tooltip');
+    const background = tooltip ? window.getComputedStyle(tooltip).backgroundColor : '';
+    this.classList.toggle('pot-light', this.isLightColor(background));
+  }
+
+  /** True for an opaque rgb()/rgba() colour lighter than the middle grey (relative luminance > 0.18). */
+  isLightColor(css) {
+    const match = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?/.exec(String(css || ''));
+    if (!match) {
+      return false;
+    }
+    if (match[4] !== undefined && parseFloat(match[4]) === 0) {
+      return false; // transparent: the colour says nothing
+    }
+    const linear = (c) => {
+      const v = Number(c) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const [r, g, b] = match.slice(1, 4).map(linear);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18;
   }
 
   formatDateTime(value) {

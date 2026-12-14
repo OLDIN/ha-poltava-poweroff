@@ -1014,13 +1014,31 @@ describe('PowerOffTimelineCard', () => {
       expect(later).not.toMatch(/Сьогодні|Завтра|Вчора/);
     });
 
-    it('uses darker green and red in a light theme', () => {
+    it('uses darker green and red when the tooltip background is light', () => {
       show(changed([P(20, 22)], [P(20, 21)]));
-      expect(card.classList.contains('pot-light')).toBe(false); // no theme info: as in a dark theme
-      card.hass = { ...card._hass, themes: { darkMode: false } };
-      expect(card.classList.contains('pot-light')).toBe(true);
-      card.hass = { ...card._hass, themes: { darkMode: true } };
-      expect(card.classList.contains('pot-light')).toBe(false);
+      expect(card.classList.contains('pot-light')).toBe(false); // jsdom has no computed colour: as in a dark theme
+      expect(card.isLightColor('rgb(229, 229, 229)')).toBe(true);
+      expect(card.isLightColor('rgb(47, 47, 47)')).toBe(false); // also a dark theme that says darkMode=false
+      expect(card.isLightColor('rgba(255, 255, 255, 0)')).toBe(false);
+      expect(card.isLightColor('')).toBe(false);
+      const real = dom.window.getComputedStyle.bind(dom.window);
+      const spy = vi.spyOn(dom.window, 'getComputedStyle').mockImplementation((el) =>
+        el.classList?.contains('updated-tooltip') ? { backgroundColor: 'rgb(240, 240, 240)' } : real(el));
+      try {
+        show(changed([P(20, 22)], [P(20, 21.5)]));
+        expect(card.classList.contains('pot-light')).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('odd minutes do not make float noise look like a change', () => {
+      let tip = show(changed([P(0, 10 / 60)], [P(5 / 60, 15 / 60)]));
+      const shifted = note(tip, 'почнеться на 5 хв пізніше, закінчиться на 5 хв пізніше');
+      expect(shifted.classList.contains('good') || shifted.classList.contains('bad')).toBe(false);
+      tip = show(changed([P(10 + 10 / 60, 12 + 10 / 60), P(14 + 10 / 60, 16 + 10 / 60)], [P(11 + 10 / 60, 15 + 10 / 60)]));
+      expect(tip.textContent).toContain('10:10–12:10, 14:10–16:10');
+      expect(note(tip, 'змінено')).toBeDefined();
     });
 
     it('without a change the tooltip is as before', () => {
