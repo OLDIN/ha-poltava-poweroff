@@ -64,6 +64,7 @@ Other regions can be added as new sources, see [Adding a schedule source](#addin
 | `select.poweroff_view_queue` | Which queue the card shows (see [queue switcher](#viewing-other-queues-queue-switcher)) |
 | `calendar.poltava_poweroff_calendar` | Planned outages as calendar events |
 | `event.poweroff_schedule_changed` | Fires when the schedule of your queue is published or changes (see [below](#schedule-change-event)) |
+| `binary_sensor.poweroff_emergency`, `event.poweroff_emergency` | Emergency outage at your address; only with the options [below](#emergency-outages-by-address) |
 
 An outage that crosses midnight (e.g. 21:00–24:00 today and 00:00–02:00 tomorrow) is treated as one outage: `next_power_on` is 02:00, not 00:00.
 
@@ -105,6 +106,31 @@ actions:
     data:
       message: "Графік на {{ trigger.to_state.attributes.day }}: {{ trigger.to_state.attributes.periods_text }}"
 ```
+
+### Emergency outages by address
+
+When the home has no power although the schedule says it should, the integration can ask poe.pl.ua about your
+address and show the registered emergency outage and the expected return. Open the entry in **Settings → Devices &
+Services** and choose **Configure**:
+
+1. a power sensor (a `binary_sensor` that is `on` while there is power) and your district, as on poe.pl.ua;
+2. the city or village, the street and the house number.
+
+Leave the sensor or the district empty to turn it off. The address is kept in your Home Assistant and is sent only
+to poe.pl.ua.
+
+The address is requested only while monitoring: from the moment the sensor is `off` with no outage scheduled (the
+15 minutes before a scheduled start count as scheduled), at once and then every 5 minutes, until the sensor is `on`
+again. `unavailable` / `unknown` neither starts nor stops it.
+
+| Entity | Description |
+|---|---|
+| `binary_sensor.poweroff_emergency` | `on` = an accident is registered, `off` = none or nothing to watch, `unknown` = watching, but poe.pl.ua does not answer. Attributes: `start`, `expected_end`, `return_at`, `message`, `queue_info`, `planned_message`, `monitoring`, `last_checked`, `data_stale` |
+| `event.poweroff_emergency` | `registered`, `end_changed`, `cleared` (power returned or the record is gone), with the same attributes |
+
+`return_at` is the expected end of the accident, or the end of the scheduled outage that covers that moment if it is
+later. While monitoring, `sensor.power_state` also has `emergency_start`, `emergency_end` and `emergency_return` for
+the card.
 
 ### Blueprints
 
@@ -335,7 +361,7 @@ pytest --cov=custom_components/poltava_poweroff --cov-report=html
 
 **Notes:**
 - `pytest.ini` adds `custom_components` and the repo root to `PYTHONPATH`
-- The minimum supported Home Assistant version is in `hacs.json` (tests also pass on 2024.11)
+- The minimum supported Home Assistant version is in `hacs.json`
 
 ### Local Home Assistant with mock sites (UI + screenshots)
 

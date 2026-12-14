@@ -39,6 +39,42 @@
       "reconfigure_successful": "Settings updated"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Emergency outages",
+        "description": "When there is no power although the schedule says there should be, poe.pl.ua is asked about your address. Leave either field empty to turn this off.",
+        "data": {
+          "power_entity": "Power sensor (on = there is power)",
+          "filial_id": "District or branch (as on poe.pl.ua)"
+        }
+      },
+      "city": {
+        "title": "City or village",
+        "data": {
+          "city_id": "City or village"
+        }
+      },
+      "street": {
+        "title": "Street",
+        "data": {
+          "street_id": "Street"
+        }
+      },
+      "house": {
+        "title": "House",
+        "data": {
+          "house": "House number"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "poe.pl.ua does not answer. Submit the form again to retry.",
+      "ambiguous_address": "poe.pl.ua has several connections registered at this address and gives no outage data for it.",
+      "not_in_list": "Choose a value from the list.",
+      "nothing_found": "The site returned no choices. Submit to try again, or start over with other values."
+    }
+  },
   "services": {
     "refresh": {
       "name": "Refresh schedule",
@@ -57,6 +93,23 @@
             }
           }
         }
+      },
+      "emergency": {
+        "name": "Poweroff emergency",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "registered": "Accident registered",
+              "end_changed": "Expected end changed",
+              "cleared": "Accident over"
+            }
+          }
+        }
+      }
+    },
+    "binary_sensor": {
+      "emergency": {
+        "name": "Poweroff emergency"
       }
     }
   },

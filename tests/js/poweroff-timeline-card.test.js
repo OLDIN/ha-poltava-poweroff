@@ -1737,6 +1737,250 @@ describe('PowerOffTimelineCard', () => {
     });
   });
 
+  describe('Emergency outage', () => {
+    // The card's clock is fixed at 19:30 on 2026-12-14; hours past 23 roll over to the next day
+    const at = (h, m = 0) => new Date(2026, 11, 14, h, m);
+    const iso = (h, m = 0) => at(h, m).toISOString();
+    let realDate;
+
+    beforeEach(() => {
+      realDate = dom.window.Date;
+      const now = at(19, 30).getTime();
+      dom.window.Date = class extends realDate {
+        constructor(...args) { super(...(args.length ? args : [now])); }
+
+        static now() { return now; }
+      };
+    });
+    afterEach(() => { dom.window.Date = realDate; });
+
+    const config = (extra = {}) => card.setConfig({ entity: 'sensor.power_state', power_entity: 'binary_sensor.grid', ...extra });
+    const accident = (extra = {}) => ({
+      emergency_start: iso(18, 1), emergency_end: iso(22, 9), emergency_return: iso(22, 9), ...extra,
+    });
+    const makeHass = ({ emergency = accident(), grid = 'off', since = at(18, 4), extra = {}, attrs = {} } = {}) => ({
+      states: {
+        'sensor.power_state': {
+          ...mockHass.states['sensor.power_state'],
+          state: 'Power ON',
+          attributes: {
+            ...mockHass.states['sensor.power_state'].attributes,
+            poweroff_periods_today: [],
+            poweroff_periods_tomorrow: [],
+            next_off: iso(23, 30),
+            next_on: iso(25),
+            ...attrs,
+            ...emergency,
+          },
+        },
+        'binary_sensor.grid': { state: grid, last_changed: since.toISOString(), attributes: {} },
+        ...extra,
+      },
+    });
+    const viewSelect = (state) => ({
+      'select.poweroff_view_queue': {
+        entity_id: 'select.poweroff_view_queue',
+        state,
+        // The view queue never carries the emergency attributes: they are on the home sensor only
+        attributes: { poweroff_periods_today: [], poweroff_periods_tomorrow: [], queue: state, home_queue: '1.1' },
+      },
+    });
+    const battery = (hours) => ({ 'sensor.battery_runtime': { state: String(hours), attributes: { unit_of_measurement: 'h' } } });
+    const hatch = () => [...card.content.querySelectorAll('.emergency-hatch')];
+    // [from, to] of the hatched stretch in minutes from midnight; the pieces must follow each other without gaps
+    const hatched = () => {
+      const pieces = hatch().map((el) => [Number(el.dataset.from), Number(el.dataset.to)]);
+      if (!pieces.length) return null;
+      pieces.slice(1).forEach((piece, i) => expect(piece[0]).toBe(pieces[i][1]));
+      return [pieces[0][0], pieces[pieces.length - 1][1]];
+    };
+    const text = (selector) => card.content.querySelector(selector).textContent.replace(/\s+/g, ' ').trim();
+    const chip = () => [text('.chip-next b'), text('.chip-next small')];
+
+    it('hatches the accident from the moment the power went off to the expected end', () => {
+      config();
+      card.hass = makeHass();
+      expect(hatched()).toEqual([18 * 60 + 4, 22 * 60 + 9]);
+      // Half-hour arcs, like the segments: 18:04-18:30, seven whole slots, 22:00-22:09
+      expect(hatch()).toHaveLength(9);
+      const pattern = card.content.querySelector('pattern');
+      expect(hatch().every((el) => el.getAttribute('style').includes(`url(#${pattern.id})`))).toBe(true);
+      expect([...pattern.querySelectorAll('rect')].map((r) => [r.getAttribute('width'), r.getAttribute('fill')]))
+        .toEqual([['9', 'rgb(255 182 193)'], ['4', '#c62f45']]);
+    });
+
+    it('adds "Аварія" to the legend', () => {
+      config();
+      card.hass = makeHass();
+      expect(card.content.querySelectorAll('.legend-item')).toHaveLength(3);
+      expect(text('.legend-emergency')).toBe('Аварія');
+    });
+
+    it('draws the hatch above the segments and below the hour labels and the battery mark', () => {
+      config({ battery_entity: 'sensor.battery_runtime' });
+      card.hass = makeHass({ extra: battery(1) });
+      const nodes = [...card.content.querySelectorAll('.spiral-chart > g > *')];
+      const indexes = (selector) => nodes.map((n, i) => (n.matches(selector) ? i : -1)).filter((i) => i >= 0);
+      expect(Math.min(...indexes('.emergency-hatch'))).toBeGreaterThan(Math.max(...indexes('.spiral-segment')));
+      expect(Math.max(...indexes('.emergency-hatch'))).toBeLessThan(Math.min(...indexes('.spiral-hour-label')));
+      expect(Math.max(...indexes('.spiral-hour-label'))).toBeLessThan(indexes('.battery-mark')[0]);
+    });
+
+    it('widens the hatch of the current half hour like its segment', () => {
+      config();
+      card.hass = makeHass();
+      // Distance of a path's first point from the centre is its inner radius
+      const radius = (from) => {
+        const d = hatch().find((el) => Number(el.dataset.from) === from).getAttribute('d');
+        return Math.hypot(...d.match(/M\s*(-?[\d.e-]+),(-?[\d.e-]+)/).slice(1).map(Number));
+      };
+      const plain = (from) => 35 + (from / 30) * 2.3 + 45;
+      expect(radius(19 * 60)).toBeCloseTo(plain(19 * 60), 5);
+      expect(radius(19 * 60 + 30)).toBeCloseTo(plain(19 * 60 + 30) - 2.5, 5);
+    });
+
+    it.each([
+      ['the sensor says the power is on', { grid: 'on' }],
+      ['the attributes are null', { emergency: { emergency_start: null, emergency_end: null, emergency_return: null } }],
+      ['there are no attributes', { emergency: {} }],
+    ])('shows nothing when %s', (_, options) => {
+      config();
+      card.hass = makeHass(options);
+      expect(hatch()).toHaveLength(0);
+      expect(card.content.querySelector('pattern')).toBeNull();
+      expect(card.content.querySelector('.legend-emergency')).toBeNull();
+      expect(text('.next-line')).not.toContain('Аварія');
+    });
+
+    it('shows nothing while another queue is viewed', () => {
+      config();
+      card.hass = makeHass({ extra: viewSelect('2.1') });
+      expect(hatch()).toHaveLength(0);
+      expect(card.content.querySelector('.legend-emergency')).toBeNull();
+      expect(text('.next-line')).not.toContain('Аварія');
+    });
+
+    it('reads the accident from the home sensor when the queue switcher shows the home queue', () => {
+      config();
+      card.hass = makeHass({ extra: viewSelect('1.1') });
+      expect(hatched()).toEqual([18 * 60 + 4, 22 * 60 + 9]);
+      expect(text('.next-line')).toContain('Увімкнуть о 22:09');
+    });
+
+    it.each(['unavailable', 'unknown'])('starts at the accident time when the sensor is %s', (grid) => {
+      config();
+      card.hass = makeHass({ grid });
+      expect(hatched()).toEqual([18 * 60 + 1, 22 * 60 + 9]);
+      expect(text('.next-line')).toContain('світла немає з 18:01');
+    });
+
+    it('works without a power sensor in the card', () => {
+      card.setConfig({ entity: 'sensor.power_state' });
+      card.hass = makeHass();
+      expect(hatched()).toEqual([18 * 60 + 1, 22 * 60 + 9]);
+    });
+
+    it.each([
+      ['overdue', { emergency_end: iso(19), emergency_return: null }],
+      ['unknown', { emergency_end: null, emergency_return: null }],
+    ])('hatches up to now when the end is %s', (_, extra) => {
+      config();
+      card.hass = makeHass({ emergency: accident(extra) });
+      expect(hatched()).toEqual([18 * 60 + 4, 19 * 60 + 30]);
+    });
+
+    it.each([
+      ['the return is the end of the accident', {}, 'Увімкнуть о 22:09', 'Аварія, світла немає з 18:04'],
+      ['a scheduled outage follows', { emergency_return: iso(22, 30) }, 'Увімкнуть о 22:30', 'Аварія до 22:09, далі графік'],
+      ['the promised time has passed', { emergency_end: iso(19), emergency_return: null }, 'Світла немає з 18:04', 'Аварія, обіцяли о 19:00'],
+      ['the return in the attributes has just passed', { emergency_end: iso(19, 29), emergency_return: iso(19, 29) }, 'Світла немає з 18:04', 'Аварія, обіцяли о 19:29'],
+      ['there is no estimate', { emergency_end: null, emergency_return: null }, 'Світла немає з 18:04', 'Аварія, час увімкнення невідомий'],
+    ])('says it in the next line and the first chip when %s', (_, extra, value, label) => {
+      config();
+      const hass = makeHass({ emergency: accident(extra) });
+      card.hass = hass;
+      expect(text('.next-line')).toBe(`${value} · ${label.charAt(0).toLowerCase()}${label.slice(1)}`);
+      config({ battery_entity: 'sensor.battery_runtime' });
+      card.hass = makeHass({ emergency: accident(extra), extra: battery(1) });
+      expect(chip()).toEqual([value, label]);
+    });
+
+    it('counts the battery reserve against the return from the accident, not the schedule', () => {
+      config({ battery_entity: 'sensor.battery_runtime' });
+      const emergency = accident({ emergency_return: iso(22, 30) });
+      card.hass = makeHass({ emergency, extra: battery(1) });
+      expect(text('.chip-battery small')).toBe('не вистачає 2 год');
+      card.hass = makeHass({ emergency, extra: battery(4) });
+      expect(text('.chip-battery small')).toBe('запас 1 год');
+    });
+
+    it('does not promise a margin against the schedule while the accident has no return time', () => {
+      config({ battery_entity: 'sensor.battery_runtime' });
+      card.hass = makeHass({
+        grid: 'unavailable',
+        emergency: accident({ emergency_end: null, emergency_return: null }),
+        extra: battery(8),
+      });
+      expect(text('.chip-battery small')).toBe('коли увімкнуть, невідомо');
+    });
+
+    it('does not treat the power as on for the charge chip while the accident is shown', () => {
+      config({ charge_entity: 'sensor.charge_time' });
+      card.hass = makeHass({ grid: 'unavailable', extra: { 'sensor.charge_time': { state: '1h', attributes: {} } } });
+      expect(text('.chip-charge small')).toBe('зарядка');
+    });
+
+    it('gives the date for an accident older than yesterday', () => {
+      config();
+      card.hass = makeHass({ since: at(-25), emergency: accident({ emergency_start: iso(-25, 10) }) });
+      expect(text('.next-line')).toContain('світла немає з 12.12 23:10');
+    });
+
+    it('does not switch to tomorrow by itself while an accident is shown, but keeps a tab the user picked', () => {
+      config();
+      const attrs = { poweroff_periods_tomorrow: [{ start: 5, end: 10 }] };
+      // Today is over, so without an accident the card moves on to tomorrow...
+      card.hass = makeHass({ emergency: {}, attrs });
+      expect(card.selectedTab).toBe('tomorrow');
+      // ...and comes back as soon as one is shown
+      card.hass = makeHass({ attrs });
+      expect(card.selectedTab).toBe('today');
+      expect(hatch().length).toBeGreaterThan(0);
+      card.tomorrowButton.click();
+      card.hass = makeHass({ attrs });
+      expect(card.selectedTab).toBe('tomorrow');
+    });
+
+    it('splits an accident over midnight between the two tabs', () => {
+      config();
+      card.hass = makeHass({ emergency: accident({ emergency_end: iso(25, 30), emergency_return: iso(25, 30) }) });
+      expect(hatched()).toEqual([18 * 60 + 4, 24 * 60]);
+      expect(text('.next-line')).toContain('Увімкнуть о завтра 01:30');
+      card.tomorrowButton.click();
+      expect(hatched()).toEqual([0, 90]);
+      expect(text('.legend-emergency')).toBe('Аварія');
+    });
+
+    it('hatches from midnight and says "вчора" for an accident that began yesterday', () => {
+      config();
+      card.hass = makeHass({ since: at(-1), emergency: accident({ emergency_start: iso(-1, 10) }) });
+      expect(hatched()).toEqual([0, 22 * 60 + 9]);
+      expect(text('.next-line')).toContain('світла немає з вчора 23:10');
+    });
+
+    it('gives every card its own hatch pattern', () => {
+      config();
+      card.hass = makeHass();
+      const other = dom.window.document.createElement('poweroff-timeline-card');
+      dom.window.document.body.appendChild(other);
+      other.setConfig({ entity: 'sensor.power_state' });
+      other.hass = makeHass();
+      const id = (c) => c.content.querySelector('pattern').id;
+      expect(id(other)).not.toBe(id(card));
+      other.remove();
+    });
+  });
+
   describe('Visual editor', () => {
     const Card = () => dom.window.customElements.get('poweroff-timeline-card');
     const withSelect = () => ({

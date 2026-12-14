@@ -15,7 +15,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.calendar import CalendarEvent
 from homeassistant.config_entries import ConfigEntry
@@ -44,6 +44,9 @@ from .const import (
 from .entities import PowerOffPeriod
 from .sources import get_source
 from .sources.base import ScheduleProvider
+
+if TYPE_CHECKING:
+    from .emergency import EmergencyMonitor
 
 LOGGER = logging.getLogger(__name__)
 
@@ -169,6 +172,7 @@ class PoltavaPowerOffCoordinator(DataUpdateCoordinator):
         self.group: PowerOffGroup = config_entry.data[POWEROFF_GROUP_CONF]
         self.source = get_source(config_entry.data.get(CONF_SOURCE))
         self.view_group: str = str(self.group)
+        self.emergency: EmergencyMonitor | None = None  # set up only when the entry has the address options
         self.queues: dict[str, QueueState] = {str(self.group): QueueState(str(self.group))}
         self._scrapers: dict[str, ScheduleProvider] = {str(self.group): self.source.create(str(self.group))}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -358,7 +362,10 @@ class PoltavaPowerOffCoordinator(DataUpdateCoordinator):
 
     def queue_attributes(self, state: QueueState) -> dict[str, Any]:
         """Card attributes; the same format for the home queue and the view queue."""
+        # The emergency outage is looked up by the home address, so it belongs to the home queue only
+        emergency = self.emergency.contract_attributes() if self.emergency and state is self.home else {}
         return {
+            **emergency,
             "poweroff_periods_today": [{"start": p.start, "end": p.end} for p in state.today_periods],
             "poweroff_periods_tomorrow": [{"start": p.start, "end": p.end} for p in state.tomorrow_periods],
             "next_off": _iso(self._next_change(state, on=False)),

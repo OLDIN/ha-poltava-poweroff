@@ -31,6 +31,25 @@ def signal_schedule_changed(entry_id: str) -> str:
     return f"{DOMAIN}_schedule_changed_{entry_id}"
 
 
+# Event entity: what happens to the emergency outage at the home address
+EVENT_EMERGENCY_REGISTERED = "registered"
+EVENT_EMERGENCY_END_CHANGED = "end_changed"
+EVENT_EMERGENCY_CLEARED = "cleared"  # the power returned or POE dropped the record
+
+# Options of an entry; emergency monitoring exists only when all of them are set
+CONF_POWER_ENTITY = "power_entity"  # binary_sensor, "on" = the home has power
+CONF_FILIAL_ID = "filial_id"
+CONF_CITY_ID = "city_id"
+CONF_STREET_ID = "street_id"
+CONF_HOUSE = "house"
+EMERGENCY_OPTIONS = (CONF_POWER_ENTITY, CONF_FILIAL_ID, CONF_CITY_ID, CONF_STREET_ID, CONF_HOUSE)
+
+
+def signal_emergency(entry_id: str) -> str:
+    """Dispatcher signal carrying (event type, data) of one config entry's emergency outage."""
+    return f"{DOMAIN}_emergency_{entry_id}"
+
+
 STATE_ON = "Power ON"
 STATE_OFF = "Power OFF"
 

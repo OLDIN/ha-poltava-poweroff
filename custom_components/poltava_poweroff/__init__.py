@@ -11,11 +11,28 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN
+from .const import (
+    CONF_CITY_ID,
+    CONF_FILIAL_ID,
+    CONF_HOUSE,
+    CONF_POWER_ENTITY,
+    CONF_STREET_ID,
+    DOMAIN,
+    EMERGENCY_OPTIONS,
+)
 from .coordinator import PoltavaPowerOffCoordinator
+from .emergency import EmergencyMonitor
+from .poe_address import Address, PoeAddressClient
 
-PLATFORMS: list[Platform] = [Platform.CALENDAR, Platform.EVENT, Platform.SELECT, Platform.SENSOR]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.CALENDAR,
+    Platform.EVENT,
+    Platform.SELECT,
+    Platform.SENSOR,
+]
 _LOGGER = logging.getLogger(__name__)
 
 # Configured from the UI only (config entries); there is no YAML configuration
@@ -117,11 +134,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.runtime_data = coordinator
 
+    # Created before the platforms (they add its entities), started after them (they hear its first events)
+    coordinator.emergency = _emergency_monitor(hass, coordinator, entry)
+    if coordinator.emergency is None:
+        _remove_emergency_entities(hass, entry)
+    else:
+        await coordinator.emergency.async_load()
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    if coordinator.emergency is not None:
+        coordinator.emergency.async_start()
 
     return True
 
 
+def _emergency_monitor(
+    hass: HomeAssistant, coordinator: PoltavaPowerOffCoordinator, entry: ConfigEntry
+) -> EmergencyMonitor | None:
+    """The monitor of an entry that has a power sensor and a home address in its options."""
+    options = entry.options
+    if not all(options.get(key) for key in EMERGENCY_OPTIONS):
+        return None
+    address = Address(options[CONF_FILIAL_ID], options[CONF_CITY_ID], options[CONF_STREET_ID], options[CONF_HOUSE])
+    return EmergencyMonitor(hass, coordinator, PoeAddressClient(), address, options[CONF_POWER_ENTITY])
+
+
+def _remove_emergency_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Options cleared: don't leave the emergency entities behind as unavailable."""
+    registry = er.async_get(hass)
+    for platform, suffix in ((Platform.BINARY_SENSOR, "emergency"), (Platform.EVENT, "emergency_event")):
+        entity_id = registry.async_get_entity_id(platform, DOMAIN, f"{entry.entry_id}-{suffix}")
+        if entity_id:
+            registry.async_remove(entity_id)
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
+    coordinator: PoltavaPowerOffCoordinator = entry.runtime_data
+    if coordinator.emergency is not None:
+        coordinator.emergency.async_stop()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
