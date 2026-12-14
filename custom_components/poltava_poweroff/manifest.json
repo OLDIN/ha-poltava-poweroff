@@ -22,5 +22,5 @@
     "cloudscraper>=1.2.71",
     "brotli>=1.0.9"
   ],
-  "version": "0.9.0"
+  "version": "0.9.1"
 }
