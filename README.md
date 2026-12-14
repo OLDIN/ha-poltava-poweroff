@@ -186,12 +186,37 @@ entity: sensor.power_state          # required
 # queue_entity: select.poweroff_view_queue   # optional: found automatically
 # battery_entity: sensor.ups_runtime          # optional: battery runtime left, see below
 # charge_entity: sensor.battery_time_to_full  # optional: time to full charge, see below
+# power_entity: binary_sensor.grid_power     # optional: is there power right now, see below
 # auto_tomorrow: false                        # optional: don't switch to tomorrow when today's outages are over
 ```
 
 The old `queue_entity: false` still hides the switcher, but the visual editor asks to replace it with `show_queue_switcher: false`.
 
 4. Reload the dashboard (hard refresh if needed).
+
+#### Actual power state (optional)
+
+Outages do not always follow the schedule. If something at home can tell whether there is power (a device that is
+not on the battery, an inverter's grid voltage and so on), point the card at it:
+
+```yaml
+type: custom:poweroff-timeline-card
+entity: sensor.power_state
+power_entity: binary_sensor.grid_power   # "on" = the power is there
+```
+
+When the sensor agrees with the schedule, the card looks as usual. When it does not:
+
+- **Off while the schedule says on**: *«Світла немає з 18:08 · за графіком світло є»*. The battery chip shows when the
+  battery runs out without a margin, because nothing says when the power returns.
+- **On while the schedule says off**: *«Світло є · за графіком відключення до 22:30»*.
+- On today's spiral, the time up to now takes the colour of the real state, minute by minute, so finished outages
+  stay visible after the power is back; the time ahead stays the schedule. The past comes from HA's history
+  (the recorder must keep this entity); without it only the current stretch is painted.
+- A drop-out of the sensor shorter than 5 minutes does not break a stretch; a longer unknown one shows the schedule.
+
+`unavailable` and `unknown` are ignored, and so is the sensor while another queue is shown. It changes the card only:
+`sensor.power_state`, the calendar and your automations keep following the schedule.
 
 #### Battery runout mark (optional)
 

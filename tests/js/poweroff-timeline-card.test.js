@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
@@ -1484,6 +1484,259 @@ describe('PowerOffTimelineCard', () => {
     });
   });
 
+  describe('Actual power sensor', () => {
+    const HOUR = 3600000;
+    const WHOLE_DAY = [{ start: 0, end: 24 }];
+    const config = (extra = {}) => card.setConfig({ entity: 'sensor.power_state', power_entity: 'binary_sensor.grid', ...extra });
+    const makeHass = ({ grid, since = new Date().toISOString(), outageNow = false, nextOff = 3, nextOn = 5, extra = {}, attrs = {} }) => ({
+      states: {
+        'sensor.power_state': {
+          ...mockHass.states['sensor.power_state'],
+          state: outageNow ? 'Power OFF' : 'Power ON',
+          attributes: {
+            ...mockHass.states['sensor.power_state'].attributes,
+            poweroff_periods_today: outageNow ? WHOLE_DAY : [],
+            poweroff_periods_tomorrow: [],
+            next_off: new Date(Date.now() + nextOff * HOUR).toISOString(),
+            next_on: new Date(Date.now() + nextOn * HOUR).toISOString(),
+            ...attrs,
+          },
+        },
+        ...(grid === undefined ? {} : {
+          'binary_sensor.grid': { state: grid, last_changed: since, attributes: {} },
+        }),
+        ...extra,
+      },
+    });
+    const text = (selector) => card.content.querySelector(selector).textContent.replace(/\s+/g, ' ').trim();
+    // The parts of the spiral painted by the power sensor: their colour and length in minutes
+    const painted = () => [...card.content.querySelectorAll('.spiral-segment[data-live]')];
+    const paintedMinutes = () => painted().reduce((sum, el) => sum + Number(el.dataset.live), 0);
+    const paintedColors = () => [...new Set(painted().map((el) => el.style.fill))];
+    const PINK = 'rgb(255 182 193)';
+    const GREEN = 'rgb(144 238 144)';
+    // `minutes` ago, but not before today's midnight: how long today's part of the outage is
+    const ago = (minutes) => {
+      const now = new Date();
+      const length = Math.min(minutes, now.getHours() * 60 + now.getMinutes());
+      return { since: new Date(now.getTime() - length * 60000).toISOString(), length };
+    };
+    const battery = { 'sensor.battery_runtime': { state: '6', attributes: { unit_of_measurement: 'h' } } };
+
+    it('says the power is off when the schedule says it should be on', () => {
+      config();
+      card.hass = makeHass({ grid: 'off' });
+      expect(text('.next-line')).toMatch(/^Світла немає з \d{2}:\d{2} · за графіком світло є$/);
+    });
+
+    it('does not promise a margin while the return time is unknown', () => {
+      config({ battery_entity: 'sensor.battery_runtime' });
+      card.hass = makeHass({ grid: 'off', extra: battery });
+      expect(text('.chip-next')).toContain('Світла немає з');
+      expect(text('.chip-next')).toContain('За графіком світло є');
+      const chip = card.content.querySelector('.chip-battery');
+      expect(chip.textContent).toContain('сяде о');
+      expect(chip.textContent).toContain('коли увімкнуть, невідомо');
+      expect(chip.textContent).not.toMatch(/запас|не вистачає/);
+      expect(chip.classList.contains('ok')).toBe(false);
+    });
+
+    it('does not claim a schedule when there is none for today', () => {
+      config();
+      card.hass = makeHass({ grid: 'off', attrs: { today_known: false, next_off: null, next_on: null } });
+      expect(text('.next-line')).toMatch(/^Світла немає з \d{2}:\d{2} · графіка на сьогодні немає$/);
+    });
+
+    it('says the power is on during a scheduled outage that did not happen', () => {
+      config();
+      card.hass = makeHass({ grid: 'on', outageNow: true, nextOff: 6, nextOn: 2 });
+      expect(text('.next-line')).toMatch(/^Світло є · за графіком відключення до (завтра )?\d{2}:\d{2}$/);
+    });
+
+    it('keeps the usual return time during a scheduled outage', () => {
+      config({ battery_entity: 'sensor.battery_runtime' });
+      card.hass = makeHass({ grid: 'off', outageNow: true, nextOff: 6, nextOn: 2, extra: battery });
+      expect(text('.chip-next')).toContain('Світло з\'явиться');
+      expect(text('.chip-battery')).toContain('запас 4 год');
+    });
+
+    it('does not show a return time that has already passed while the power is on', () => {
+      config();
+      card.hass = makeHass({ grid: 'on', nextOff: 3, nextOn: -0.02 });
+      expect(text('.next-line')).toContain('Наступне відключення');
+    });
+
+    it('treats the power as back for the charge chip', () => {
+      config({ charge_entity: 'sensor.charge_time' });
+      const charge = { 'sensor.charge_time': { state: '1h', attributes: {} } };
+      card.hass = makeHass({ grid: 'on', outageNow: true, nextOff: 3, extra: charge });
+      expect(text('.chip-charge')).toContain('запас 2 год');
+      card.hass = makeHass({ grid: 'off', extra: charge });
+      expect(text('.chip-charge')).toContain('зарядка');
+    });
+
+    it.each(['unavailable', 'unknown', undefined])('follows the schedule when the sensor is %s', (grid) => {
+      config();
+      card.hass = makeHass({ grid, since: ago(45).since });
+      expect(text('.next-line')).toContain('Наступне відключення');
+      expect(painted()).toHaveLength(0);
+    });
+
+    it('re-renders as soon as the sensor changes', () => {
+      config();
+      const hass = makeHass({ grid: 'on' });
+      card.hass = hass;
+      expect(text('.next-line')).toContain('Наступне відключення');
+      const grid = { state: 'off', last_changed: new Date().toISOString(), attributes: {} };
+      card.hass = { states: { ...hass.states, 'binary_sensor.grid': grid } };
+      expect(text('.next-line')).toContain('Світла немає');
+    });
+
+    it('ignores the sensor while another queue is shown', () => {
+      config();
+      const hass = makeHass({ grid: 'off', since: ago(45).since });
+      hass.states['select.poweroff_view_queue'] = {
+        entity_id: 'select.poweroff_view_queue',
+        state: '2.1',
+        attributes: { ...hass.states['sensor.power_state'].attributes, queue: '2.1', home_queue: '1.1' },
+      };
+      card.hass = hass;
+      expect(text('.next-line')).toContain('Наступне відключення');
+      expect(painted()).toHaveLength(0);
+    });
+
+    it('paints the spiral only from the moment the power changed until now, minute by minute', () => {
+      config();
+      const { since, length } = ago(47);
+      card.hass = makeHass({ grid: 'off', since });
+      expect(paintedMinutes()).toBe(length);
+      expect(paintedColors()).toEqual(length ? [PINK] : []);
+    });
+
+    it('paints green over a scheduled outage that did not happen', () => {
+      config();
+      const { since, length } = ago(20);
+      card.hass = makeHass({ grid: 'on', since, outageNow: true });
+      expect(paintedMinutes()).toBe(length);
+      expect(paintedColors()).toEqual(length ? [GREEN] : []);
+    });
+
+    it('paints from midnight when the power changed on an earlier day', () => {
+      config();
+      card.hass = makeHass({ grid: 'off', since: new Date(Date.now() - 48 * HOUR).toISOString() });
+      const now = new Date();
+      expect(paintedMinutes()).toBe(now.getHours() * 60 + now.getMinutes());
+    });
+
+    describe('history of the day', () => {
+      // The card's clock is fixed at 18:30 on 2026-12-14
+      const at = (h, m = 0, s = 0) => new Date(2026, 11, 14, h, m, s);
+      const row = (state, date) => ({ s: state, lu: date.getTime() / 1000 });
+      const settle = () => new Promise((done) => setTimeout(done, 0));
+      let realDate;
+
+      beforeEach(() => {
+        realDate = dom.window.Date;
+        const now = at(18, 30).getTime();
+        dom.window.Date = class extends realDate {
+          constructor(...args) { super(...(args.length ? args : [now])); }
+
+          static now() { return now; }
+        };
+        config();
+      });
+      afterEach(() => { dom.window.Date = realDate; });
+
+      const hassWith = (grid, since, callWS) => ({
+        ...makeHass({
+          grid,
+          since: since.toISOString(),
+          attrs: { next_off: at(20).toISOString(), next_on: at(22, 30).toISOString() },
+        }),
+        callWS,
+      });
+      const show = async (rows, grid, since) => {
+        const callWS = vi.fn().mockResolvedValue({ 'binary_sensor.grid': rows });
+        card.hass = hassWith(grid, since, callWS);
+        await settle();
+        return callWS;
+      };
+
+      it('asks the recorder for today', async () => {
+        const callWS = await show([], 'on', at(9));
+        expect(callWS).toHaveBeenCalledWith({
+          type: 'history/history_during_period',
+          start_time: at(0).toISOString(),
+          entity_ids: ['binary_sensor.grid'],
+          minimal_response: true,
+          no_attributes: true,
+        });
+      });
+
+      it('keeps a finished outage on the spiral after the power is back', async () => {
+        await show([row('on', at(0)), row('off', at(9, 10)), row('on', at(9, 40))], 'on', at(9, 40));
+        expect(paintedMinutes()).toBe(30);
+        expect(paintedColors()).toEqual([PINK]);
+        expect(text('.next-line')).toContain('Наступне відключення');
+      });
+
+      it('shows earlier outages together with the current one', async () => {
+        await show([row('on', at(0)), row('off', at(9, 10)), row('on', at(9, 40)), row('off', at(18, 8))], 'off', at(18, 8));
+        expect(paintedMinutes()).toBe(30 + 22);
+        expect(text('.next-line')).toContain('Світла немає з 18:08');
+      });
+
+      it('does not let a short drop-out of the sensor restart the outage', async () => {
+        const rows = [row('on', at(0)), row('off', at(18)), row('unavailable', at(18, 20)), row('off', at(18, 20, 1))];
+        await show(rows, 'off', at(18, 20, 1));
+        expect(paintedMinutes()).toBe(30);
+        expect(text('.next-line')).toContain('Світла немає з 18:00');
+      });
+
+      it('leaves a long unknown stretch as scheduled', async () => {
+        const rows = [row('on', at(0)), row('off', at(10)), row('unavailable', at(10, 10)), row('on', at(11))];
+        await show(rows, 'on', at(11));
+        expect(paintedMinutes()).toBe(10);
+      });
+
+      it('gives no start time for an outage that began before today', async () => {
+        const rows = [row('off', at(0)), row('unavailable', at(12)), row('off', at(12, 1))];
+        await show(rows, 'off', at(12, 1));
+        expect(paintedMinutes()).toBe(18 * 60 + 30);
+        expect(text('.next-line')).toMatch(/^Світла немає · /);
+      });
+
+      it('keeps the past outages while the sensor is unavailable', async () => {
+        await show([row('on', at(0)), row('off', at(9)), row('on', at(10))], 'unavailable', at(18));
+        expect(paintedMinutes()).toBe(60);
+      });
+
+      it('asks again only when the sensor changes', async () => {
+        const callWS = vi.fn().mockResolvedValue({});
+        const hass = hassWith('on', at(9), callWS);
+        card.hass = hass;
+        card.hass = { ...hass, states: { ...hass.states } };
+        expect(callWS).toHaveBeenCalledTimes(1);
+        card.hass = hassWith('off', at(18, 8), callWS);
+        expect(callWS).toHaveBeenCalledTimes(2);
+        await settle();
+      });
+
+      it('paints the current state alone when there is no history', async () => {
+        card.hass = hassWith('off', at(18, 8), vi.fn().mockRejectedValue(new Error('no recorder')));
+        await settle();
+        expect(paintedMinutes()).toBe(22);
+      });
+    });
+
+    it('keeps tomorrow as scheduled', () => {
+      config();
+      card.hass = makeHass({ grid: 'off', since: ago(45).since });
+      card.tomorrowButton.click();
+      expect(painted()).toHaveLength(0);
+    });
+  });
+
   describe('Visual editor', () => {
     const Card = () => dom.window.customElements.get('poweroff-timeline-card');
     const withSelect = () => ({
@@ -1501,7 +1754,7 @@ describe('PowerOffTimelineCard', () => {
       const form = Card().getConfigForm();
       expect(form.schema.map((f) => f.name)).toEqual([
         'entity', 'show_queue_switcher', 'queue_entity', 'battery_entity',
-        'charge_entity', 'charge_soc_entity', 'charge_target', 'auto_tomorrow',
+        'charge_entity', 'charge_soc_entity', 'charge_target', 'power_entity', 'auto_tomorrow',
       ]);
       expect(form.schema[0].required).toBe(true);
       expect(form.schema[0].selector.entity.filter).toEqual({ integration: 'poltava_poweroff', domain: 'sensor' });
@@ -1512,6 +1765,7 @@ describe('PowerOffTimelineCard', () => {
       expect(form.computeLabel({ name: 'charge_target' })).toBe('Заряджати до, %');
       expect(form.computeHelper({ name: 'charge_entity' })).toContain('синю лінію');
       expect(form.computeHelper({ name: 'charge_target' })).toContain('100');
+      expect(form.computeLabel({ name: 'power_entity' })).toBe('Наявність світла');
     });
 
     it('refuses the visual editor for the old queue_entity: false', () => {
