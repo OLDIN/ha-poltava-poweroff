@@ -62,6 +62,7 @@ class QueueState:
     group: str
     schedule: Schedule = field(default_factory=dict)
     changed_at: datetime | None = None  # when the schedule last CHANGED
+    last_change: list[dict[str, Any]] = field(default_factory=list)  # what that change was, see schedule_diff()
     success_at: datetime | None = None  # last successful response from the site
     attempt_at: datetime | None = None  # last attempt, successful or not
     error: str | None = None
@@ -115,6 +116,7 @@ class QueueState:
             new[(d0 + timedelta(days=1)).isoformat()] = _to_tuples(tomorrow)
         changed = new != self.schedule
         if changed:
+            self.last_change = schedule_diff(self.schedule, new, d0)
             self.schedule = new
             self.changed_at = now
         self.prune()
@@ -137,6 +139,7 @@ class QueueState:
         return {
             "schedule": {day: [list(p) for p in periods] for day, periods in self.schedule.items()},
             "schedule_changed_at": _iso(self.changed_at),
+            "schedule_last_change": self.last_change,
             "last_success_at": _iso(self.success_at),
         }
 
@@ -148,6 +151,7 @@ class QueueState:
                 day: [(float(s), float(e)) for s, e in periods] for day, periods in (raw.get("schedule") or {}).items()
             },
             changed_at=_parse_dt(raw.get("schedule_changed_at")),
+            last_change=_parse_last_change(raw.get("schedule_last_change")),
             success_at=_parse_dt(raw.get("last_success_at")),
         )
         state.prune()
@@ -374,6 +378,7 @@ class PoltavaPowerOffCoordinator(DataUpdateCoordinator):
             "today_known": state.today_known,
             "tomorrow_known": state.tomorrow_known,
             "schedule_changed_at": _iso(state.changed_at),
+            "schedule_last_change": state.last_change,
             "last_success_at": _iso(state.success_at),
             "last_attempt_at": _iso(state.attempt_at),
             "data_stale": state.is_stale,
@@ -496,25 +501,81 @@ def _periods_text(periods: list[tuple[float, float]] | None) -> str:
     return ", ".join(f"{p['start']}–{p['end']}" for p in _periods_payload(periods))
 
 
-def schedule_changes(before: Schedule, after: Schedule, today: date, queue: str) -> list[dict[str, Any]]:
-    """Per-day differences between two schedules, as event payloads (today and later only).
+def _hours_payload(periods: list[tuple[float, float]] | None) -> list[dict[str, float]]:
+    return [{"start": float(s), "end": float(e)} for s, e in periods or []]
 
+
+def schedule_diff(before: Schedule, after: Schedule, today: date) -> list[dict[str, Any]]:
+    """Per-day differences between two schedules (today and later only), hours as floats.
+
+    Items: ``{"date", "type": "published" | "changed", "before", "after"}``, periods as
+    ``[{"start": 20.0, "end": 22.5}]`` (``end`` 0 is midnight); ``before`` is empty for a published day.
     Nothing is reported when ``before`` is empty: that is the very first fetch (or a fresh
     install without cache), not a change of the schedule.
     """
     if not before:
         return []
-    changes: list[dict[str, Any]] = []
+    diff: list[dict[str, Any]] = []
     for day in sorted(after):
         if day < today.isoformat():
             continue
         old, new = before.get(day), after[day]
         if old == new:
             continue
+        diff.append(
+            {
+                "date": day,
+                "type": EVENT_SCHEDULE_PUBLISHED if old is None else EVENT_SCHEDULE_CHANGED,
+                "before": _hours_payload(old),
+                "after": _hours_payload(new),
+            }
+        )
+    return diff
+
+
+def _parse_last_change(raw: Any) -> list[dict[str, Any]]:
+    """The saved last change; anything malformed (old or damaged Store) is dropped, never raised."""
+
+    def periods(value: Any) -> list[dict[str, float]] | None:
+        if not isinstance(value, list):
+            return None
+        out = []
+        for p in value:
+            if not isinstance(p, dict):
+                return None
+            start, end = p.get("start"), p.get("end")
+            if not isinstance(start, int | float) or not isinstance(end, int | float):
+                return None
+            if isinstance(start, bool) or isinstance(end, bool):
+                return None
+            out.append({"start": float(start), "end": float(end)})
+        return out
+
+    if not isinstance(raw, list):
+        return []
+    result = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("date"), str):
+            return []
+        if item.get("type") not in (EVENT_SCHEDULE_PUBLISHED, EVENT_SCHEDULE_CHANGED):
+            return []
+        old, new = periods(item.get("before")), periods(item.get("after"))
+        if old is None or new is None:
+            return []
+        result.append({"date": item["date"], "type": item["type"], "before": old, "after": new})
+    return result
+
+
+def schedule_changes(before: Schedule, after: Schedule, today: date, queue: str) -> list[dict[str, Any]]:
+    """Per-day differences between two schedules, as event payloads (today and later only)."""
+    changes: list[dict[str, Any]] = []
+    for item in schedule_diff(before, after, today):
+        day = item["date"]
+        old, new = before.get(day), after[day]
         delta = (date.fromisoformat(day) - today).days
         changes.append(
             {
-                "event_type": EVENT_SCHEDULE_PUBLISHED if old is None else EVENT_SCHEDULE_CHANGED,
+                "event_type": item["type"],
                 "queue": queue,
                 "date": day,
                 "day": "today" if delta == 0 else "tomorrow" if delta == 1 else "later",
