@@ -2,17 +2,9 @@
 
 Released: 2026-12-14
 
-## ✨ Features
-
-- feat: show emergency outages at the home address (#20)
-
 ## 🐛 Bug Fixes
 
-- fix: check an outage that began before the scheduled one
-
-## 🔧 Other Changes
-
-- test: cover an outage older than the scheduled one
+- An emergency outage that began before a scheduled one is no longer missed after a Home Assistant restart made shortly before or during the scheduled window.
 
 ## 🔄 Update Instructions
 
