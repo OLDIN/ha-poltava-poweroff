@@ -1636,7 +1636,7 @@ describe('PowerOffTimelineCard', () => {
     const paintedMinutes = () => painted().reduce((sum, el) => sum + Number(el.dataset.live), 0);
     const paintedColors = () => [...new Set(painted().map((el) => el.style.fill))];
     const PINK = 'rgb(255 182 193)';
-    const GREEN = 'rgb(144 238 144)';
+    const TURQUOISE = 'rgb(64 224 208)';
     // `minutes` ago, but not before today's midnight: how long today's part of the outage is
     const ago = (minutes) => {
       const now = new Date();
@@ -1735,12 +1735,12 @@ describe('PowerOffTimelineCard', () => {
       expect(paintedColors()).toEqual(length ? [PINK] : []);
     });
 
-    it('paints green over a scheduled outage that did not happen', () => {
+    it('paints turquoise over a scheduled outage that did not happen', () => {
       config();
       const { since, length } = ago(20);
       card.hass = makeHass({ grid: 'on', since, outageNow: true });
       expect(paintedMinutes()).toBe(length);
-      expect(paintedColors()).toEqual(length ? [GREEN] : []);
+      expect(paintedColors()).toEqual(length ? [TURQUOISE] : []);
     });
 
     it('paints from midnight when the power changed on an earlier day', () => {
@@ -1848,6 +1848,50 @@ describe('PowerOffTimelineCard', () => {
         card.hass = hassWith('off', at(18, 8), vi.fn().mockRejectedValue(new Error('no recorder')));
         await settle();
         expect(paintedMinutes()).toBe(22);
+      });
+
+      describe('power that stayed on through a scheduled outage', () => {
+        const showWith = async (periods, rows, grid, since) => {
+          card.hass = {
+            ...makeHass({
+              grid,
+              since: since.toISOString(),
+              attrs: { poweroff_periods_today: periods, next_off: at(20).toISOString(), next_on: at(22, 30).toISOString() },
+            }),
+            callWS: vi.fn().mockResolvedValue({ 'binary_sensor.grid': rows }),
+          };
+          await settle();
+        };
+        const keptOnMinutes = () => painted()
+          .filter((el) => el.style.fill === TURQUOISE)
+          .reduce((sum, el) => sum + Number(el.dataset.live), 0);
+        const legend = () => card.content.querySelector('.legend-kept-on');
+
+        it('paints it turquoise, so the scheduled outage is still told apart from planned power', async () => {
+          // Off by the schedule 17:00-20:00: the power stayed on until 18:10, then went off as planned
+          await showWith([{ start: 17, end: 20 }], [row('on', at(0)), row('off', at(18, 10))], 'off', at(18, 10));
+          expect(keptOnMinutes()).toBe(70);
+          expect(paintedColors()).toEqual([TURQUOISE]);
+        });
+
+        it('adds "Не вимкнули" to the legend', async () => {
+          await showWith([{ start: 17, end: 20 }], [row('on', at(0))], 'on', at(0));
+          expect(text('.legend-kept-on')).toBe('Не вимкнули');
+          expect(card.content.querySelector('.legend-kept-on .legend-dot').getAttribute('style')).toContain(TURQUOISE);
+        });
+
+        it('leaves the legend alone when the power only went off against the schedule', async () => {
+          await showWith([{ start: 20, end: 22.5 }], [row('on', at(0)), row('off', at(9, 10)), row('on', at(9, 40))], 'on', at(9, 40));
+          expect(paintedColors()).toEqual([PINK]);
+          expect(legend()).toBeNull();
+        });
+
+        it('shows neither the colour nor the legend item on tomorrow', async () => {
+          await showWith([{ start: 17, end: 20 }], [row('on', at(0))], 'on', at(0));
+          card.tomorrowButton.click();
+          expect(painted()).toHaveLength(0);
+          expect(legend()).toBeNull();
+        });
       });
     });
 

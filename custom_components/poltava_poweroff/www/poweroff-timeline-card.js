@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.4.0';
+const CARD_VERSION = '1.5.0';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -36,6 +36,9 @@ function loadCardFonts() {
 const SPIRAL = { ARC_WIDTH: 45, INITIAL_RADIUS: 35, RADIUS_STEP: 2.3 };
 // The accident hatch: pink like an outage, with darker red diagonal stripes.
 const HATCH = { BASE: 'rgb(255 182 193)', STRIPE: '#c62f45', WIDTH: 4, PERIOD: 9 };
+// The power the sensor saw on through a scheduled outage: a shade of green apart from the planned power,
+// so the outage that did not happen stays visible. Still told apart from green when dimmed in the past.
+const KEPT_ON_COLOR = 'rgb(64 224 208)';
 // Makes the pattern id unique per card: there is no shadow root, so all cards share one id space.
 let hatchPatterns = 0;
 // How long the battery mark glides to its new spot when the forecast changes.
@@ -43,6 +46,12 @@ const BATTERY_MARK_ANIM_MS = 1200;
 
 // A gap in the power sensor shorter than this is a drop-out (a device reconnecting), not an unknown stretch.
 const POWER_BLIP_MS = 5 * 60 * 1000;
+
+/** Minutes from local midnight of a moment in ms. */
+function minuteOfDay(ms) {
+  const d = new Date(ms);
+  return d.getHours() * 60 + d.getMinutes();
+}
 
 const QUEUES = ['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2', '5.1', '5.2', '6.1', '6.2'];
 
@@ -707,6 +716,8 @@ class PowerOffTimelineCard extends HTMLElement {
     const currentIndex = this.selectedTab === 'today'
       ? (now.getHours() * 2 + (now.getMinutes() >= 30 ? 1 : 0))
       : -1;
+    // The spiral paints this in its own colour, so the legend explains it
+    const keptOn = this.selectedTab === 'today' && this.keptOnDuringOutage(pattern, powerRuns);
 
     // Short title: on a narrow card it shares the row with the queue chip and day switcher
     const isTodayTab = this.selectedTab === 'today';
@@ -766,6 +777,7 @@ class PowerOffTimelineCard extends HTMLElement {
             <span class="legend-dot" style="background:rgb(144 238 144);"></span>
             <span>Світло є</span>
           </div>
+          ${keptOn ? this.renderKeptOnLegend() : ''}
           ${emergency ? this.renderEmergencyLegend() : ''}
         </div>
         ${battery || charge
@@ -845,6 +857,19 @@ class PowerOffTimelineCard extends HTMLElement {
       }
     });
     return runs;
+  }
+
+  /** Whether a stretch of `runs` had the power on during an outage of `pattern` (today's half-hour slots). */
+  keptOnDuringOutage(pattern, runs) {
+    return runs.some((run) => {
+      const from = minuteOfDay(run.from);
+      const to = minuteOfDay(run.to);
+      if (!run.on || to <= from) return false;
+      for (let i = Math.floor(from / 30); i * 30 < to; i += 1) {
+        if (pattern[i] === '0') return true;
+      }
+      return false;
+    });
   }
 
   /**
@@ -1078,10 +1103,7 @@ class PowerOffTimelineCard extends HTMLElement {
 
     // The stretches of today the power sensor vouches for, in minutes from midnight: they are painted
     // as it really was, the rest is the schedule.
-    const minutes = (ms) => {
-      const d = new Date(ms);
-      return d.getHours() * 60 + d.getMinutes();
-    };
+    const minutes = minuteOfDay;
     const live = selectedTab === 'today' && !loading
       ? powerRuns.map((run) => ({ from: minutes(run.from), to: minutes(run.to), slot: Number(run.on) }))
       : [];
@@ -1110,8 +1132,8 @@ class PowerOffTimelineCard extends HTMLElement {
       live.forEach((run) => {
         const from = Math.max(cursor, run.from);
         const to = Math.min(end, run.to);
-        const fill = SEGMENT_COLORS[run.slot];
-        if (to <= from || fill === color) return;
+        if (to <= from || SEGMENT_COLORS[run.slot] === color) return;
+        const fill = run.slot === 1 && slot === 0 ? KEPT_ON_COLOR : SEGMENT_COLORS[run.slot];
         if (from > cursor) parts.push([cursor, from, color]);
         parts.push([from, to, fill, true]);
         cursor = to;
@@ -1196,6 +1218,15 @@ class PowerOffTimelineCard extends HTMLElement {
     return `<defs><pattern id="${this._hatchId}" patternUnits="userSpaceOnUse" width="${PERIOD}" height="${PERIOD}" patternTransform="rotate(45)">`
       + `<rect width="${PERIOD}" height="${PERIOD}" fill="${BASE}"></rect>`
       + `<rect width="${WIDTH}" height="${PERIOD}" fill="${STRIPE}"></rect></pattern></defs>`;
+  }
+
+  /** The legend item of the power that stayed on through a scheduled outage. */
+  renderKeptOnLegend() {
+    return `
+      <div class="legend-item legend-kept-on">
+        <span class="legend-dot" style="background:${KEPT_ON_COLOR};"></span>
+        <span>Не вимкнули</span>
+      </div>`;
   }
 
   /** The legend item of the accident hatch, with the same stripes on its dot. */
