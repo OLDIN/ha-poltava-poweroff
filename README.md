@@ -239,6 +239,8 @@ When the sensor agrees with the schedule, the card looks as usual. When it does 
 - On today's spiral, the time up to now takes the colour of the real state, minute by minute, so finished outages
   stay visible after the power is back; the time ahead stays the schedule. The past comes from HA's history
   (the recorder must keep this entity); without it only the current stretch is painted.
+- Power that stayed on through a scheduled outage is **turquoise**, with *«Не вимкнули»* in the legend, so you can
+  still see when the outage was supposed to begin.
 - A drop-out of the sensor shorter than 5 minutes does not break a stretch; a longer unknown one shows the schedule.
 
 `unavailable` and `unknown` are ignored, and so is the sensor while another queue is shown. It changes the card only:
