@@ -147,9 +147,10 @@ The files live in [`blueprints/automation/poltava_poweroff/`](blueprints/automat
 
 The card has a queue chip in its header (🏠 marks your queue). Pick any of 1.1…6.2 to see that queue's schedule; a blue banner reminds you that you're viewing someone else's queue and offers **Повернутись** (back to your queue). The card UI is in Ukrainian.
 
-- The choice is stored in `select.poweroff_view_queue` and survives restarts. It is shared by everyone in the household.
+- The choice is stored **per device** (in the browser's `localStorage`) and survives reloads. Someone else picking another queue on their phone does not change what you see. The card asks the `poltava_poweroff.get_queue_schedule` service (with `queue`) for that queue's schedule.
+- `select.poweroff_view_queue` is no longer what the card shows; it only helps the card find the integration and your home queue.
 - Sensors, the calendar and your automations **always** follow the queue you configured — the switcher only changes what the card shows.
-- Only your queue and the last selected one are polled in the background; another queue is fetched the moment you select it (cached for 5 minutes, and kept on disk like your own).
+- Another queue is fetched when you select it and re-asked every 5 minutes (cached on disk like your own).
 - The card finds the select automatically. To pin it explicitly use `queue_entity: select.poweroff_view_queue`, or hide the switcher with `queue_entity: false`.
 
 ![Queue switcher](https://raw.githubusercontent.com/OLDIN/ha-poltava-poweroff/main/pics/card_queue_switcher.png)

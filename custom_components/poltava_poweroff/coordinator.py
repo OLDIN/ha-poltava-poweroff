@@ -362,6 +362,23 @@ class PoltavaPowerOffCoordinator(DataUpdateCoordinator):
         await self._async_save()
         self.async_update_listeners()
 
+    async def async_get_queue_attributes(self, group: str) -> dict[str, Any]:
+        """Card attributes of any queue, without touching the shared view queue.
+
+        The card keeps the chosen queue per device and asks for it here; a stale queue is fetched first.
+        """
+        if group not in {str(q) for q in self.source.queues}:
+            raise ValueError(f"Unknown queue {group_display(group)}")
+        state = self.queue_state(group)
+        if not state.is_fresh(timedelta(seconds=UPDATE_INTERVAL)):
+            try:
+                await self._fetch_queue(group)
+            except Exception:  # noqa: BLE001 - the answer carries data_stale / last_error
+                LOGGER.warning("Cannot load the schedule for queue %s: %s", group, state.error)
+            else:
+                await self._async_save()
+        return {**self.queue_attributes(state), "home_queue": self.queue_display, "loading": False}
+
     # ------------------------------------------------------- attributes
 
     def queue_attributes(self, state: QueueState) -> dict[str, Any]:

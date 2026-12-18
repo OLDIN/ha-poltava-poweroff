@@ -422,7 +422,8 @@ class PowerOffTimelineCard extends HTMLElement {
     this._lastQueueState = undefined;
     this._lastRenderAt = 0;
     this._menuOpen = false;
-    this._pendingQueue = null;
+    this._localQueue = undefined; // the queue this device shows; read from localStorage on first use
+    this._remote = null; // schedule of that queue, asked from the integration
     this._showDetails = false;
     this._queueEntityId = null;
     this._lastBatteryState = undefined;
@@ -641,38 +642,99 @@ class PowerOffTimelineCard extends HTMLElement {
 
   selectQueue(queue) {
     this.setMenuOpen(false);
-    const entityId = this._queueEntityId;
-    if (!entityId || !queue) return;
-    const current = this._hass.states[entityId];
-    if (current && current.state === queue) return;
-    this._pendingQueue = queue;
+    if (!this._queueEntityId || !queue) return;
+    // The choice is kept on this device only: the select entity is shared by everyone in the household
+    this._localQueue = queue === this._homeQueue ? null : queue;
+    this.storeLocalQueue(this._localQueue);
     this.updateTimeline();
-    this._hass.callService('select', 'select_option', { entity_id: entityId, option: queue });
+  }
+
+  localQueueKey() {
+    return `poltava_poweroff.view_queue.${this.config.entity}`;
+  }
+
+  /** The queue chosen on this device, or null for the home queue. */
+  localQueue() {
+    if (this._localQueue === undefined) {
+      let saved = null;
+      try {
+        saved = window.localStorage.getItem(this.localQueueKey());
+      } catch (err) {
+        saved = null;
+      }
+      this._localQueue = QUEUES.includes(saved) ? saved : null;
+    }
+    return this._localQueue;
+  }
+
+  storeLocalQueue(queue) {
+    try {
+      if (queue) window.localStorage.setItem(this.localQueueKey(), queue);
+      else window.localStorage.removeItem(this.localQueueKey());
+    } catch (err) {
+      /* private mode: the choice lasts until the page is closed */
+    }
+  }
+
+  /** Asks the integration for another queue's schedule; asked again when it is older than five minutes. */
+  ensureRemote(queue) {
+    const known = this._remote && this._remote.queue === queue ? this._remote : null;
+    if (known && (known.pending || Date.now() - known.at < 5 * 60 * 1000)) return;
+    this._remote = { queue, attrs: known ? known.attrs : null, at: Date.now(), pending: true };
+    const settle = (attrs) => {
+      if (!this._remote || this._remote.queue !== queue) return; // another queue was picked meanwhile
+      this._remote = { queue, attrs, at: Date.now(), pending: false };
+      this.updateTimeline();
+    };
+    this._hass
+      .callWS({
+        type: 'call_service',
+        domain: 'poltava_poweroff',
+        service: 'get_queue_schedule',
+        service_data: { queue, entity_id: this._queueEntityId },
+        return_response: true,
+      })
+      .then((result) => settle((result && result.response) || result))
+      .catch((err) => {
+        const old = this._remote && this._remote.queue === queue ? this._remote.attrs : null;
+        settle({
+          poweroff_periods_today: [],
+          poweroff_periods_tomorrow: [],
+          ...(old || {}),
+          data_stale: true,
+          last_error: String((err && err.message) || err),
+        });
+      });
   }
 
   /** Where the schedule comes from: the select (view queue) or the sensor itself (old behaviour). */
   dataSource() {
     const sensor = this._hass.states[this.config.entity];
     const queueObj = this._queueEntityId ? this._hass.states[this._queueEntityId] : undefined;
-    return { sensor, queueObj, source: queueObj || sensor };
+    const home = queueObj ? queueObj.attributes.home_queue : sensor && sensor.attributes.queue;
+    const local = queueObj ? this.localQueue() : null;
+    if (local && local !== home) {
+      // Another queue, chosen on this device: its schedule comes from the integration
+      this.ensureRemote(local);
+      const remote = this._remote && this._remote.queue === local ? this._remote : null;
+      const attrs = { ...((remote && remote.attrs) || {}), queue: local, loading: !(remote && remote.attrs) };
+      return { sensor, queueObj, source: { attributes: attrs }, viewQueue: local, home };
+    }
+    return { sensor, queueObj, source: sensor, viewQueue: home, home };
   }
 
   updateTimeline() {
     this._lastRenderAt = Date.now();
-    const { sensor, queueObj, source: entity } = this.dataSource();
+    const { sensor, queueObj, source: entity, viewQueue, home } = this.dataSource();
     if (!sensor || !entity) {
       this.content.innerHTML = '<div>Entity not found</div>';
       return;
     }
 
     const attrs = entity.attributes || {};
-    this._homeQueue = queueObj ? queueObj.attributes.home_queue : attrs.queue;
-    const viewQueue = queueObj ? queueObj.state : attrs.queue;
-    if (this._pendingQueue && viewQueue === this._pendingQueue && !attrs.loading) {
-      this._pendingQueue = null;
-    }
-    const loading = Boolean(this._pendingQueue || attrs.loading);
-    const shownQueue = this._pendingQueue || viewQueue;
+    this._homeQueue = home;
+    const loading = Boolean(attrs.loading);
+    const shownQueue = viewQueue;
 
     const todayPeriods = loading ? [] : attrs.poweroff_periods_today || [];
     const tomorrowPeriods = loading ? [] : attrs.poweroff_periods_tomorrow || [];

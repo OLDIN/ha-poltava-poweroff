@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.poltava_poweroff.const import DOMAIN, POWEROFF_GROUP_CONF
@@ -211,3 +213,31 @@ def _poe_error():
     from custom_components.poltava_poweroff.sources.energy_ua import ScraperError as PackageScraperError
 
     return PackageScraperError("HTTP 522")
+
+
+async def test_get_queue_schedule_does_not_move_shared_view(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, data={POWEROFF_GROUP_CONF: "4-1"}, title="Poltava")
+    entry.add_to_hass(hass)
+    with patch(SCRAPER, AsyncMock(return_value=([PowerOffPeriod(8, 9.5, True)], []))):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        with patch(SCRAPER, AsyncMock(return_value=([PowerOffPeriod(1, 3, True)], []))):
+            result = await hass.services.async_call(
+                DOMAIN,
+                "get_queue_schedule",
+                {"queue": "2.1", "entity_id": "select.poweroff_view_queue"},
+                blocking=True,
+                return_response=True,
+            )
+        assert result["queue"] == "2.1"
+        assert result["home_queue"] == "4.1"
+        assert result["poweroff_periods_today"] == [{"start": 1.0, "end": 3.0}]
+
+        # what another person sees is untouched
+        assert hass.states.get("select.poweroff_view_queue").state == "4.1"
+
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN, "get_queue_schedule", {"queue": "9.9"}, blocking=True, return_response=True
+            )

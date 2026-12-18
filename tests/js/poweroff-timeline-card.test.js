@@ -98,6 +98,21 @@ describe('PowerOffTimelineCard', () => {
   let dom;
   let card;
   let mockHass;
+  const VIEW_KEY = 'poltava_poweroff.view_queue.sensor.power_state';
+  /** This device views another queue: its choice is saved and the integration's answer is already here. */
+  const viewOther = (queue, attrs = {}) => {
+    dom.window.localStorage.setItem(VIEW_KEY, queue);
+    card._remote = {
+      queue,
+      attrs: { poweroff_periods_today: [], poweroff_periods_tomorrow: [], queue, ...attrs },
+      at: Date.now(),
+      pending: false,
+    };
+  };
+
+  beforeEach(() => {
+    dom.window.localStorage.clear(); // the choice of a queue lives in the browser: tests must not share it
+  });
 
   beforeAll(async () => {
     // Create DOM once for all tests
@@ -1052,6 +1067,9 @@ describe('PowerOffTimelineCard', () => {
 
   describe('Queue switcher (select entity)', () => {
     let calls;
+    let wsCalls;
+    let wsReply; // what the integration answers to get_queue_schedule
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
     const selectState = (option, extra = {}) => ({
       entity_id: 'select.poweroff_view_queue',
       state: option,
@@ -1070,15 +1088,26 @@ describe('PowerOffTimelineCard', () => {
       states: {
         'sensor.power_state': {
           ...mockHass.states['sensor.power_state'],
-          attributes: { ...mockHass.states['sensor.power_state'].attributes, queue: '4.1' },
+          // At home the card reads the sensor: the schedule details of these tests ride on it
+          attributes: {
+            ...mockHass.states['sensor.power_state'].attributes,
+            ...(select.state === '4.1' ? select.attributes : {}),
+            queue: '4.1',
+          },
         },
         'select.poweroff_view_queue': select,
       },
       callService: (...args) => calls.push(args),
+      callWS: (msg) => {
+        wsCalls.push(msg);
+        return wsReply(msg);
+      },
     });
 
     beforeEach(() => {
       calls = [];
+      wsCalls = [];
+      wsReply = () => new Promise(() => {}); // never answers
       card.setConfig({ entity: 'sensor.power_state' });
     });
 
@@ -1095,34 +1124,72 @@ describe('PowerOffTimelineCard', () => {
       expect(card.content.querySelector('.info-banner')).toBeNull();
     });
 
-    it('reads periods from the select (view queue), not from the sensor', () => {
-      card.hass = makeHass(selectState('2.1'));
-      const pattern = card.buildPattern([{ start: 1.0, end: 3.0 }]);
+    it('shows the queue saved on this device with the schedule from the integration', async () => {
+      dom.window.localStorage.setItem(VIEW_KEY, '2.1');
+      wsReply = () =>
+        Promise.resolve({
+          response: { queue: '2.1', home_queue: '4.1', poweroff_periods_today: [{ start: 1.0, end: 3.0 }], loading: false },
+        });
+      card.hass = makeHass(selectState('4.1'));
+      expect(wsCalls).toEqual([
+        {
+          type: 'call_service',
+          domain: 'poltava_poweroff',
+          service: 'get_queue_schedule',
+          service_data: { queue: '2.1', entity_id: 'select.poweroff_view_queue' },
+          return_response: true,
+        },
+      ]);
+      await flush();
       const fills = Array.from(card.content.querySelectorAll('path.spiral-segment')).map((p) => p.getAttribute('style'));
-      expect(fills[2]).toContain('255 182 193'); // 01:00: outage from the select
-      expect(pattern[2]).toBe('0');
+      expect(fills[2]).toContain('255 182 193'); // 01:00: outage of queue 2.1, not of the sensor
       expect(card.content.textContent).toContain('2.1 черга');
+      expect(card.content.textContent).toContain('Перегляд черги 2.1 · ваша — 4.1');
     });
 
-    it('opens menu and calls select.select_option, showing loading until state arrives', () => {
+    it('does not touch the shared select: the choice stays on this device', async () => {
       card.hass = makeHass(selectState('4.1'));
       card.queueChip.click();
       expect(card.queueMenu.hidden).toBe(false);
       card.queueMenu.querySelector('[data-queue="5.2"]').click();
-      expect(calls).toEqual([['select', 'select_option', { entity_id: 'select.poweroff_view_queue', option: '5.2' }]]);
+      expect(calls).toEqual([]); // no select.select_option: other people's view is not changed
+      expect(dom.window.localStorage.getItem(VIEW_KEY)).toBe('5.2');
       expect(card.queueMenu.hidden).toBe(true);
+      expect(wsCalls[0].service_data.queue).toBe('5.2');
       expect(card.content.textContent).toContain('Завантажую графік черги 5.2');
       expect(card.content.textContent).toContain('оновлюю');
 
-      card.hass = makeHass(selectState('5.2'));
+      wsReply = () => Promise.resolve({ response: { queue: '5.2', poweroff_periods_today: [] } });
+      card._remote = null;
+      card.hass = makeHass(selectState('4.1', { last_success_at: new Date().toISOString() }));
+      await flush();
       expect(card.content.textContent).not.toContain('Завантажую');
       expect(card.content.textContent).toContain('Перегляд черги 5.2 · ваша — 4.1');
     });
 
-    it('"Повернутись" switches back to home queue', () => {
-      card.hass = makeHass(selectState('2.1'));
+    it('a view saved by someone else in the shared select does not change this device', () => {
+      card.hass = makeHass(selectState('2.1')); // an older integration state, or another dashboard
+      expect(wsCalls).toEqual([]);
+      expect(card.content.querySelector('.info-banner')).toBeNull();
+    });
+
+    it('"Повернутись" switches back to home queue and forgets the saved choice', () => {
+      viewOther('2.1');
+      card.hass = makeHass(selectState('4.1'));
+      expect(card.content.querySelector('.info-banner')).not.toBeNull();
       card.content.querySelector('[data-action="go-home"]').click();
-      expect(calls[0][2]).toEqual({ entity_id: 'select.poweroff_view_queue', option: '4.1' });
+      expect(dom.window.localStorage.getItem(VIEW_KEY)).toBeNull();
+      expect(card.content.querySelector('.info-banner')).toBeNull();
+      expect(calls).toEqual([]);
+    });
+
+    it('keeps the home queue when the integration cannot be asked', async () => {
+      dom.window.localStorage.setItem(VIEW_KEY, '2.1');
+      wsReply = () => Promise.reject(new Error('Service not found'));
+      card.hass = makeHass(selectState('4.1'));
+      await flush();
+      expect(card.content.textContent).toContain('Перегляд черги 2.1');
+      expect(card.content.textContent).not.toContain('Завантажую');
     });
 
     it('closes the menu on outside click', () => {
@@ -1719,9 +1786,10 @@ describe('PowerOffTimelineCard', () => {
       const hass = makeHass({ grid: 'off', since: ago(45).since });
       hass.states['select.poweroff_view_queue'] = {
         entity_id: 'select.poweroff_view_queue',
-        state: '2.1',
-        attributes: { ...hass.states['sensor.power_state'].attributes, queue: '2.1', home_queue: '1.1' },
+        state: '1.1',
+        attributes: { ...hass.states['sensor.power_state'].attributes, queue: '1.1', home_queue: '1.1' },
       };
+      viewOther('2.1', { next_off: new Date(Date.now() + 3600000).toISOString() });
       card.hass = hass;
       expect(text('.next-line')).toContain('Наступне відключення');
       expect(painted()).toHaveLength(0);
@@ -2020,7 +2088,8 @@ describe('PowerOffTimelineCard', () => {
 
     it('shows nothing while another queue is viewed', () => {
       config();
-      card.hass = makeHass({ extra: viewSelect('2.1') });
+      viewOther('2.1');
+      card.hass = makeHass({ extra: viewSelect('1.1') });
       expect(hatch()).toHaveLength(0);
       expect(card.content.querySelector('.legend-emergency')).toBeNull();
       expect(text('.next-line')).not.toContain('Аварія');
