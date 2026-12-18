@@ -79,6 +79,20 @@
     "refresh": {
       "name": "Refresh schedule",
       "description": "Fetch the outage schedule from the selected source right now."
+    },
+    "get_queue_schedule": {
+      "name": "Get queue schedule",
+      "description": "Return the outage schedule of any queue without changing what other dashboards show.",
+      "fields": {
+        "queue": {
+          "name": "Queue",
+          "description": "Queue number, e.g. 2.1"
+        },
+        "entity_id": {
+          "name": "View-queue select",
+          "description": "Picks the integration entry; optional"
+        }
+      }
     }
   },
   "entity": {

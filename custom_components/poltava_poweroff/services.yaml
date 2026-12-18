@@ -1,1 +1,15 @@
 refresh: {}
+
+get_queue_schedule:
+  fields:
+    queue:
+      required: true
+      example: "2.1"
+      selector:
+        text:
+    entity_id:
+      required: false
+      selector:
+        entity:
+          domain: select
+          integration: poltava_poweroff

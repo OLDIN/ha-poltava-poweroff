@@ -9,7 +9,8 @@ from pathlib import Path
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 
@@ -40,6 +41,8 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 SERVICE_REFRESH = "refresh"
 SERVICE_SCHEMA: vol.Schema = vol.Schema({})
+SERVICE_GET_QUEUE = "get_queue_schedule"
+GET_QUEUE_SCHEMA: vol.Schema = vol.Schema({vol.Required("queue"): cv.string, vol.Optional("entity_id"): cv.entity_id})
 
 # Not under /local/: HA answers a 404 there with a 31-day Cache-Control, so a card requested while HA
 # was still starting stayed "missing" in browser and proxy (Cloudflare) caches for a month.
@@ -79,6 +82,34 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                 await coordinator.async_refresh()  # no debounce: this is a manual call
 
     hass.services.async_register(DOMAIN, SERVICE_REFRESH, async_handle_refresh, schema=SERVICE_SCHEMA)
+
+    async def async_handle_get_queue(call: ServiceCall) -> dict:
+        """The schedule of any queue, for a card that shows "its own" queue on each device."""
+        coordinators = [
+            c
+            for entry in hass.config_entries.async_entries(DOMAIN)
+            if (c := getattr(entry, "runtime_data", None)) is not None
+        ]
+        entity_id = call.data.get("entity_id")
+        if entity_id:  # the entry that owns this entity (the view-queue select)
+            reg_entry = er.async_get(hass).async_get(entity_id)
+            coordinators = [
+                c for c in coordinators if reg_entry and c.config_entry.entry_id == reg_entry.config_entry_id
+            ]
+        if not coordinators:
+            raise ServiceValidationError("No loaded Poltava Power Offline entry")
+        try:
+            return await coordinators[0].async_get_queue_attributes(call.data["queue"].replace(".", "-"))
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_QUEUE,
+        async_handle_get_queue,
+        schema=GET_QUEUE_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
 
     return True
 
