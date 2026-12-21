@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.5.0';
+const CARD_VERSION = '1.6.0';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
