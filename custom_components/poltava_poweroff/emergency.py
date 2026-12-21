@@ -305,16 +305,18 @@ class EmergencyMonitor:
             "message": accident.message if accident else None,
             "queue_info": accident.queue_info if accident else None,
             "planned_message": accident.planned_message if accident else None,
+            "scheduled": accident.scheduled if accident else None,
             "monitoring": self.active,
             "last_checked": _iso(self.checked_at),
             "data_stale": self.stale,
         }
 
-    def contract_attributes(self) -> dict[str, str | None]:
+    def contract_attributes(self) -> dict[str, str | bool | None]:
         """What the card reads from the home queue attributes."""
         accident = self.accident
         return {
             "emergency_start": _iso(accident.start) if accident else None,
             "emergency_end": _iso(accident.expected_end) if accident else None,
             "emergency_return": _iso(self.return_at()),
+            "emergency_scheduled": accident.scheduled if accident else None,
         }

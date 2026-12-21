@@ -28,8 +28,8 @@ def _at(hhmm: str, day: str = TODAY) -> datetime:
     return datetime.fromisoformat(f"{day}T{hhmm}").replace(tzinfo=KYIV)
 
 
-def _accident(end: str | None = "22:09", accident_id: int = 1) -> Accident:
-    return Accident(accident_id, _at("18:01"), _at(end) if end else None, "аварійна перерва", "ГПВ", None)
+def _accident(end: str | None = "22:09", accident_id: int = 1, message: str = "аварійна перерва") -> Accident:
+    return Accident(accident_id, _at("18:01"), _at(end) if end else None, message, "ГПВ", None)
 
 
 class FakeClient:
@@ -276,6 +276,26 @@ async def test_contract_attributes(setup: Setup) -> None:
     await setup.power("off")
     attributes = setup.coordinator.queue_attributes(home)
     assert [attributes[key] for key in keys] == ["2026-12-14T18:01:00+02:00", None, None]
+
+
+async def test_scheduled_outage_is_told_apart(setup: Setup) -> None:
+    home = setup.coordinator.home
+    await setup.start("on")
+    assert setup.coordinator.queue_attributes(home)["emergency_scheduled"] is None
+    assert "emergency_scheduled" not in setup.coordinator.queue_attributes(setup.coordinator.queue_state("1-1"))
+
+    setup.client.answer = _accident()
+    await setup.power("off")
+    assert setup.coordinator.queue_attributes(home)["emergency_scheduled"] is False
+    assert setup.monitor.attributes()["scheduled"] is False
+
+    setup.client.answer = _accident(
+        accident_id=2, message="перерва внаслідок застосування графіку погодинних відключень (ГПВ)"
+    )
+    await setup.power("on")
+    await setup.power("off")
+    assert setup.coordinator.queue_attributes(home)["emergency_scheduled"] is True
+    assert setup.monitor.attributes()["scheduled"] is True
 
 
 async def test_overdue_estimate(setup: Setup) -> None:

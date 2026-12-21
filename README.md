@@ -125,12 +125,16 @@ again. `unavailable` / `unknown` neither starts nor stops it.
 
 | Entity | Description |
 |---|---|
-| `binary_sensor.poweroff_emergency` | `on` = an accident is registered, `off` = none or nothing to watch, `unknown` = watching, but poe.pl.ua does not answer. Attributes: `start`, `expected_end`, `return_at`, `message`, `queue_info`, `planned_message`, `monitoring`, `last_checked`, `data_stale` |
+| `binary_sensor.poweroff_emergency` | `on` = an accident is registered, `off` = none or nothing to watch, `unknown` = watching, but poe.pl.ua does not answer. Attributes: `start`, `expected_end`, `return_at`, `message`, `queue_info`, `planned_message`, `scheduled`, `monitoring`, `last_checked`, `data_stale` |
 | `event.poweroff_emergency` | `registered`, `end_changed`, `cleared` (power returned or the record is gone), with the same attributes |
 
 `return_at` is the expected end of the accident, or the end of the scheduled outage that covers that moment if it is
-later. While monitoring, `sensor.power_state` also has `emergency_start`, `emergency_end` and `emergency_return` for
-the card.
+later. While monitoring, `sensor.power_state` also has `emergency_start`, `emergency_end`, `emergency_return` and
+`emergency_scheduled` for the card.
+
+poe.pl.ua also registers an outage of the hourly schedule (ГПВ) this way, e.g. when it runs past the schedule.
+`scheduled` is `true` for such a record (its message names the schedule), and the card then says "Довше за графік"
+instead of "Аварія".
 
 ### Blueprints
 
