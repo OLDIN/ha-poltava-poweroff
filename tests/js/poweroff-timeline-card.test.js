@@ -2050,6 +2050,13 @@ describe('PowerOffTimelineCard', () => {
       expect(text('.legend-emergency')).toBe('Аварія');
     });
 
+    it('calls an outage registered under the schedule "Довше за графік", not "Аварія"', () => {
+      config();
+      card.hass = makeHass({ emergency: accident({ emergency_scheduled: true }) });
+      expect(text('.legend-emergency')).toBe('Довше за графік');
+      expect(text('.next-line')).not.toContain('Аварія');
+    });
+
     it('draws the hatch above the segments and below the hour labels and the battery mark', () => {
       config({ battery_entity: 'sensor.battery_runtime' });
       card.hass = makeHass({ extra: battery(1) });
@@ -2130,6 +2137,10 @@ describe('PowerOffTimelineCard', () => {
       ['the promised time has passed', { emergency_end: iso(19), emergency_return: null }, 'Світла немає з 18:04', 'Аварія, обіцяли о 19:00'],
       ['the return in the attributes has just passed', { emergency_end: iso(19, 29), emergency_return: iso(19, 29) }, 'Світла немає з 18:04', 'Аварія, обіцяли о 19:29'],
       ['there is no estimate', { emergency_end: null, emergency_return: null }, 'Світла немає з 18:04', 'Аварія, час увімкнення невідомий'],
+      ['an outage under the schedule ran longer', { emergency_scheduled: true }, 'Увімкнуть о 22:09', 'Довше за графік, світла немає з 18:04'],
+      ['it ran longer and a scheduled outage follows', { emergency_scheduled: true, emergency_return: iso(22, 30) }, 'Увімкнуть о 22:30', 'Продовжили до 22:09, далі графік'],
+      ['it ran longer and the promised time has passed', { emergency_scheduled: true, emergency_end: iso(19), emergency_return: null }, 'Світла немає з 18:04', 'Довше за графік, обіцяли о 19:00'],
+      ['it ran longer with no estimate', { emergency_scheduled: true, emergency_end: null, emergency_return: null }, 'Світла немає з 18:04', 'Довше за графік, час увімкнення невідомий'],
     ])('says it in the next line and the first chip when %s', (_, extra, value, label) => {
       config();
       const hass = makeHass({ emergency: accident(extra) });

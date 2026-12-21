@@ -49,6 +49,23 @@ def test_accident() -> None:
     assert accident.planned_message is None
 
 
+def test_real_accident_is_not_scheduled() -> None:
+    # "ГПВ" in the queue info only says which queues the address is in
+    assert parse_status(_fixture("accident")).scheduled is False
+
+
+def test_scheduled_outage_registered_as_an_accident() -> None:
+    message = (
+        "зареєстрована перерва в електропостачанні внаслідок застосування графіку погодинних відключень (ГПВ) "
+        "21.12.2026 р. з 15 годин(и) 00 хвилин(и). Очікуваний час закінчення перерви в електропостачанні: "
+        "21.12.2026 р. о 19 годин(и) 00 хвилин(и)."
+    )
+    record = {**_fixture("accident")[0], "fn_accident_message": message, "accident_str": "21.12.2026 15:00"}
+    accident = parse_status([record])
+    assert accident.scheduled is True
+    assert accident.expected_end == datetime(2026, 12, 21, 19, 0, tzinfo=KYIV)
+
+
 def test_no_outage() -> None:
     assert parse_status(_fixture("no-outage")) is None
 

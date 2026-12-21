@@ -69,6 +69,8 @@ FILIALS: dict[str, str] = {
 
 _AMBIGUOUS = re.compile(r"декілька\s+підключень", re.IGNORECASE)
 _NOTHING = re.compile(r"не\s+зареєстровано\s+перерв", re.IGNORECASE)
+# POE registers an outage of the hourly schedule (ГПВ) as an accident too, e.g. when it runs past the schedule
+_SCHEDULED = re.compile(r"\(ГПВ\)|графік\w*\s+погодинних\s+відключень", re.IGNORECASE)
 # "Очікуваний час закінчення перерви в електропостачанні: 14.12.2026 р. о 22  годин(и)  09 хвилин(и)."
 _EXPECTED_END = re.compile(
     r"Очікуваний\s+час\s+закінчення[^:]*:\s*(\d{1,2}\.\d{1,2}\.\d{4})\s*р\.\s*о\s*"
@@ -94,6 +96,11 @@ class Accident:
     message: str
     queue_info: str
     planned_message: str | None
+
+    @property
+    def scheduled(self) -> bool:
+        """The outage of the hourly schedule, not a breakdown (judged by the message, not the queue info)."""
+        return bool(_SCHEDULED.search(self.message))
 
 
 class AmbiguousAddress(ScraperError):

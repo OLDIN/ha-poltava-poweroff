@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.5.0';
+const CARD_VERSION = '1.6.0';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -840,7 +840,7 @@ class PowerOffTimelineCard extends HTMLElement {
             <span>Світло є</span>
           </div>
           ${keptOn ? this.renderKeptOnLegend() : ''}
-          ${emergency ? this.renderEmergencyLegend() : ''}
+          ${emergency ? this.renderEmergencyLegend(emergency) : ''}
         </div>
         ${battery || charge
           ? this.renderStatusChips(nextOff, nextOn, battery, charge, grid, emergency)
@@ -957,6 +957,8 @@ class PowerOffTimelineCard extends HTMLElement {
       from: run ? run.from : since.getTime(),
       end: date(attrs.emergency_end),
       ret: ret && ret > now ? ret : null,
+      // POE registered an outage of the hourly schedule that runs longer, not a breakdown
+      scheduled: attrs.emergency_scheduled === true,
     };
   }
 
@@ -1291,14 +1293,19 @@ class PowerOffTimelineCard extends HTMLElement {
       </div>`;
   }
 
+  /** What the hatch is called: a breakdown, or an outage of the schedule that runs longer. */
+  emergencyName(emergency) {
+    return emergency.scheduled ? 'Довше за графік' : 'Аварія';
+  }
+
   /** The legend item of the accident hatch, with the same stripes on its dot. */
-  renderEmergencyLegend() {
+  renderEmergencyLegend(emergency) {
     const { BASE, STRIPE, WIDTH, PERIOD } = HATCH;
     const stripes = `repeating-linear-gradient(45deg, ${STRIPE} 0 ${WIDTH}px, ${BASE} ${WIDTH}px ${PERIOD}px)`;
     return `
       <div class="legend-item legend-emergency">
         <span class="legend-dot" style="background:${stripes};"></span>
-        <span>Аварія</span>
+        <span>${this.emergencyName(emergency)}</span>
       </div>`;
   }
 
@@ -1347,14 +1354,16 @@ class PowerOffTimelineCard extends HTMLElement {
       { kind, label, value, line: `<b>${value}</b> · ${label.charAt(0).toLowerCase()}${label.slice(1)}` }
     );
     if (emergency) {
-      const { since, end, ret } = emergency;
+      const { since, end, ret, scheduled } = emergency;
       const off = `Світла немає з ${this.formatPast(since)}`;
+      const name = this.emergencyName(emergency);
       if (ret) {
         const scheduleFollows = end && end.getTime() !== ret.getTime();
-        const label = scheduleFollows ? `Аварія до ${this.formatPast(end)}, далі графік` : `Аварія, ${off.toLowerCase()}`;
+        const until = scheduled ? 'Продовжили до' : 'Аварія до';
+        const label = scheduleFollows ? `${until} ${this.formatPast(end)}, далі графік` : `${name}, ${off.toLowerCase()}`;
         return actual('emergency', `Увімкнуть о ${when(ret)}`, label);
       }
-      const label = end ? `Аварія, обіцяли о ${this.formatPast(end)}` : 'Аварія, час увімкнення невідомий';
+      const label = end ? `${name}, обіцяли о ${this.formatPast(end)}` : `${name}, час увімкнення невідомий`;
       return actual('emergency', off, label);
     }
     if (grid) {
