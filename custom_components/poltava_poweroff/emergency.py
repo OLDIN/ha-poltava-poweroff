@@ -3,6 +3,9 @@
 A monitoring "episode" starts when the power sensor is off and the schedule does not explain it (some
 moment since the power went off had no scheduled outage), and lasts until the sensor reports on. Only
 during an episode is POE asked about the address.
+
+POE registers every outage of the hourly schedule at the address too, and its queues are often switched on a few
+minutes late. So right after a scheduled outage such a record is not an emergency yet; a real accident is, at once.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from .const import (
     EVENT_EMERGENCY_CLEARED,
     EVENT_EMERGENCY_END_CHANGED,
     EVENT_EMERGENCY_REGISTERED,
+    SWITCHING_TIME,
     signal_emergency,
 )
 from .coordinator import PoltavaPowerOffCoordinator
@@ -90,7 +94,8 @@ class EmergencyMonitor:
         self._reset()
 
     def _reset(self) -> None:
-        self.accident: Accident | None = None
+        self._record: Accident | None = None  # the latest answer of POE
+        self.accident: Accident | None = None  # the same, once it counts as an emergency
         self.known = False  # False = POE has not answered in this episode
         self.stale = False  # the last request failed
         self.checked_at: datetime | None = None  # last answer of POE
@@ -192,17 +197,27 @@ class EmergencyMonitor:
             self._reset()
             self.active = True
             self._publish()
+        elif self._record and not self.accident and not self._is_switching(self._record):
+            self._apply()  # the switching time is over and the power is still off
         elif self.return_at() != self._published_return:
             self._publish()  # the estimate passed or the schedule changed
         self._request_if_due()
 
-    def _off_by_schedule(self, went_off: datetime) -> bool:
-        """Scheduled outages cover all the time from the moment the power went off until now."""
+    def _off_by_schedule(self, went_off: datetime, switching: timedelta = timedelta()) -> bool:
+        """Scheduled outages, each longer by `switching`, cover all the time from the power going off until now."""
         covered_until = went_off
         for start, end in sorted(self.coordinator.intervals(self.coordinator.home)):
-            if start - EARLY_SWITCH_OFF <= covered_until < end:
-                covered_until = end
+            if start - EARLY_SWITCH_OFF <= covered_until < end + switching:
+                covered_until = end + switching
         return covered_until > dt_util.now()
+
+    def _is_switching(self, record: Accident) -> bool:
+        """The record is only the scheduled outage that has just ended, and the queues are still being switched."""
+        if self._announced and self._announced.accident_id == record.accident_id:
+            return False  # already told about: a schedule extended later does not take it back
+        return (
+            record.scheduled and self._off_since is not None and self._off_by_schedule(self._off_since, SWITCHING_TIME)
+        )
 
     @callback
     def _finish(self) -> None:
@@ -242,19 +257,22 @@ class EmergencyMonitor:
                 self._publish()
         else:
             if episode == self._episode:
-                self._apply(accident)
+                self._record = accident
+                self.known = True
+                self.stale = False
+                self.checked_at = dt_util.now()
+                self._apply()
         finally:
             self._requesting = False
             if episode != self._episode and self.active:
                 self._request_if_due()  # a new episode started while this request was open
 
     @callback
-    def _apply(self, accident: Accident | None) -> None:
+    def _apply(self) -> None:
+        """Show what POE answered and send the events that follow from it."""
         previous = self._announced
+        accident = None if self._record and self._is_switching(self._record) else self._record
         self.accident = accident
-        self.known = True
-        self.stale = False
-        self.checked_at = dt_util.now()
         self._publish()
         if accident is None:
             if previous:
@@ -295,6 +313,22 @@ class EmergencyMonitor:
                 result = max(result, end)
         return result if result > now else None
 
+    def _schedule_end(self, record: Accident | None) -> datetime | None:
+        """When the outage should have ended by the schedule, if the record promises a later time; else None.
+
+        POE is slow to update the record of an outage it cuts short: the time in it is then the old end of the
+        outage with its switching time.
+        """
+        if record is None or not record.scheduled or record.expected_end is None:
+            return None
+        schedule = self.coordinator.home.schedule
+        for start, end in self.coordinator.intervals(self.coordinator.home):
+            if start - EARLY_SWITCH_OFF <= record.start < end and end + SWITCHING_TIME < record.expected_end:
+                # Midnight is the real end only when the next day is known
+                cut_off = end == dt_util.start_of_local_day(end) and end.date().isoformat() not in schedule
+                return None if cut_off else end
+        return None
+
     def attributes(self, accident: Accident | None = None) -> dict[str, Any]:
         """Data of the binary sensor and the event; `accident` for one that is already gone."""
         accident = accident or self.accident
@@ -306,6 +340,7 @@ class EmergencyMonitor:
             "queue_info": accident.queue_info if accident else None,
             "planned_message": accident.planned_message if accident else None,
             "scheduled": accident.scheduled if accident else None,
+            "schedule_end": _iso(self._schedule_end(accident)),
             "monitoring": self.active,
             "last_checked": _iso(self.checked_at),
             "data_stale": self.stale,
@@ -319,4 +354,6 @@ class EmergencyMonitor:
             "emergency_end": _iso(accident.expected_end) if accident else None,
             "emergency_return": _iso(self.return_at()),
             "emergency_scheduled": accident.scheduled if accident else None,
+            "emergency_schedule_end": _iso(self._schedule_end(accident)),
+            "emergency_message": accident.message if accident else None,
         }

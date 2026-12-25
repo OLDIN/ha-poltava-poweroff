@@ -1,6 +1,7 @@
 """Constants for the Poltava Power Offline integration."""
 
 import os
+from datetime import timedelta
 from enum import StrEnum
 
 DOMAIN = "poltava_poweroff"
@@ -10,6 +11,10 @@ POWEROFF_GROUP_CONF = "poweroff_group"
 CONF_SOURCE = "source"
 
 UPDATE_INTERVAL = 300  # 5 minutes: balance between freshness and load on the site
+
+# POE keeps the half hour after every scheduled outage for switching the queues ("gpv-s3" in its table):
+# the power is usually back within minutes, but may be off until the end of it
+SWITCHING_TIME = timedelta(minutes=30)
 
 # Site base URL. Can be overridden via an environment variable (dev/e2e against a mock server).
 BASE_URL = os.environ.get("POLTAVA_POWEROFF_BASE_URL", "https://energy-ua.info").rstrip("/")

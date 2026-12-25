@@ -2214,6 +2214,144 @@ describe('PowerOffTimelineCard', () => {
       expect(text('.next-line')).toContain('світла немає з вчора 23:10');
     });
 
+    it('shows the text of poe.pl.ua as it is, escaped', () => {
+      config();
+      const message = 'зареєстрована перерва <b>внаслідок</b> застосування графіку';
+      card.hass = makeHass({ emergency: accident({ emergency_message: message }) });
+      expect(text('.poe-tooltip')).toBe(`Полтаваобленерго: ${message}`);
+      expect(card.content.querySelector('.poe-tooltip b')).toBeNull();
+    });
+
+    it.each([
+      ['the next line', {}, '.next-line .poe-more'],
+      ['the first chip', { battery_entity: 'sensor.battery_runtime' }, 'button.chip-next.poe-more'],
+    ])('keeps that text in a popup, opened and closed by a tap on %s', (_, extra, selector) => {
+      config(extra);
+      card.hass = makeHass({ emergency: accident({ emergency_message: 'перерва' }), extra: battery(1) });
+      const open = () => card.content.querySelector('.poe-wrap').classList.contains('open');
+      const button = () => card.content.querySelector(selector);
+      expect(open()).toBe(false);
+      expect(button().getAttribute('aria-describedby')).toBe(card.content.querySelector('.poe-tooltip').id);
+      button().click();
+      expect(open()).toBe(true);
+      expect(button().getAttribute('aria-expanded')).toBe('true');
+      button().click();
+      expect(open()).toBe(false);
+    });
+
+    it('starts closed again at the next outage', () => {
+      config();
+      const emergency = accident({ emergency_message: 'перерва' });
+      card.hass = makeHass({ emergency });
+      card.content.querySelector('.poe-more').click();
+      card.hass = makeHass({ grid: 'on', emergency: {} });
+      card.hass = makeHass({ emergency });
+      expect(card.content.querySelector('.poe-wrap').classList.contains('open')).toBe(false);
+    });
+
+    it.each([
+      ['there is no text', { emergency: accident({ emergency_message: null }) }],
+      ['the power is back', { grid: 'on', emergency: accident({ emergency_message: 'перерва' }) }],
+    ])('shows no text of poe.pl.ua when %s', (_, options) => {
+      config();
+      card.hass = makeHass(options);
+      expect(card.content.querySelector('.poe-tooltip')).toBeNull();
+    });
+
+    describe('a record that was not updated when the schedule was cut short', () => {
+      const outdated = (extra = {}) => accident({
+        emergency_scheduled: true,
+        emergency_schedule_end: iso(19),
+        emergency_message: 'зареєстрована перерва',
+        ...extra,
+      });
+
+      it('gives its time as the latest one and says why', () => {
+        config();
+        card.hass = makeHass({ emergency: outdated() });
+        expect(text('.next-line .poe-more')).toBe('Увімкнуть до 22:09 · довше за графік, можуть і раніше');
+        expect(text('.poe-tooltip')).toBe(
+          'Полтаваобленерго: зареєстрована перерва За графіком відключення було до 19:00. Обленерго часто оновлює цей запис із запізненням, тож час може бути неточним.',
+        );
+      });
+
+      it('says the same when a scheduled outage covers that time', () => {
+        config();
+        card.hass = makeHass({ emergency: outdated({ emergency_return: iso(22, 30) }) });
+        expect(text('.next-line .poe-more')).toBe('Увімкнуть до 22:30 · довше за графік, можуть і раніше');
+      });
+
+      it('hatches only up to now', () => {
+        config();
+        card.hass = makeHass({ emergency: outdated() });
+        expect(hatched()).toEqual([18 * 60 + 4, 19 * 60 + 30]);
+      });
+
+      it('no longer doubts the time once it has passed', () => {
+        config();
+        card.hass = makeHass({ emergency: outdated({ emergency_end: iso(19, 20), emergency_return: null }) });
+        expect(text('.next-line .poe-more')).toBe('Світла немає з 18:04 · довше за графік, обіцяли о 19:20');
+      });
+    });
+
+    describe('switching after a scheduled outage', () => {
+      // The clock is 19:30; the outage was cut short to 19:15, so the switching lasts until 19:45
+      const switching = { poweroff_periods_today: [{ start: 18, end: 19 }], switching_until: iso(19, 45) };
+
+      it('says until when the power should return instead of calling it off against the schedule', () => {
+        config();
+        card.hass = makeHass({ emergency: {}, attrs: switching });
+        expect(text('.next-line')).toBe('Увімкнуть до 19:45 · йде перемикання, світла немає з 18:04');
+        config({ battery_entity: 'sensor.battery_runtime' });
+        card.hass = makeHass({ emergency: {}, attrs: switching, extra: battery(1) });
+        expect(chip()).toEqual(['Увімкнуть до 19:45', 'Йде перемикання, світла немає з 18:04']);
+        expect(text('.chip-battery small')).toBe('запас 45 хв');
+      });
+
+      it('needs no fresh attributes: they may still be from before the end of the outage', () => {
+        config({ battery_entity: 'sensor.battery_runtime' });
+        // Polled at 18:58, the outage ended at 19:00 and the clock is 19:30
+        const polled = { ...switching, next_off: iso(23, 30), next_on: iso(19) };
+        card.hass = makeHass({ emergency: {}, attrs: polled, extra: battery(1) });
+        expect(chip()).toEqual(['Увімкнуть до 19:45', 'Йде перемикання, світла немає з 18:04']);
+        expect(text('.chip-battery small')).toBe('запас 45 хв');
+      });
+
+      it('says nothing about switching while the scheduled outage lasts', () => {
+        config();
+        const attrs = { poweroff_periods_today: [{ start: 18, end: 20 }], next_on: iso(20), switching_until: iso(20, 30) };
+        card.hass = makeHass({ emergency: {}, attrs });
+        expect(text('.next-line')).toBe("Світло з'явиться о 20:00");
+      });
+
+      it('returns to "За графіком світло є" once the switching time is over', () => {
+        config();
+        card.hass = makeHass({ emergency: {}, attrs: { ...switching, switching_until: iso(19, 30) } });
+        expect(text('.next-line')).toBe('Світла немає з 18:04 · за графіком світло є');
+      });
+
+      it('says nothing about switching when the power is back', () => {
+        config();
+        card.hass = makeHass({ grid: 'on', since: at(19, 20), emergency: {}, attrs: switching });
+        expect(text('.next-line')).toContain('Наступне відключення');
+      });
+
+      it('leaves an accident that is already known on the card', () => {
+        config();
+        card.hass = makeHass({ attrs: switching });
+        expect(text('.next-line')).toContain('Увімкнуть о 22:09');
+      });
+
+      it('does not move on to tomorrow while the power has not returned', () => {
+        config();
+        const attrs = { ...switching, poweroff_periods_tomorrow: [{ start: 5, end: 10 }] };
+        card.hass = makeHass({ emergency: {}, attrs });
+        expect(card.selectedTab).toBe('today');
+        card.hass = makeHass({ grid: 'on', since: at(19, 20), emergency: {}, attrs });
+        expect(card.selectedTab).toBe('tomorrow');
+      });
+    });
+
     it('gives every card its own hatch pattern', () => {
       config();
       card.hass = makeHass();

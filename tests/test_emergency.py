@@ -22,6 +22,7 @@ SENSOR = "binary_sensor.grid_power"
 KYIV = ZoneInfo("Europe/Kyiv")
 ADDRESS = Address(filial_id="131", city_id="1", street_id="2", house="3")
 TODAY = "2026-12-14"
+SCHEDULE_MESSAGE = "перерва внаслідок застосування графіку погодинних відключень (ГПВ)"
 
 
 def _at(hhmm: str, day: str = TODAY) -> datetime:
@@ -136,6 +137,104 @@ async def test_scheduled_outage_is_not_checked_until_it_ends(setup: Setup) -> No
     await setup.advance(3)  # 20:01, still without power
     assert len(setup.client.calls) == 1
     assert setup.monitor.active is True
+
+
+async def test_record_of_the_schedule_is_no_emergency_while_the_queues_are_switched(setup: Setup) -> None:
+    setup.client.answer = _accident(message=SCHEDULE_MESSAGE)
+    setup.coordinator.home.schedule = {TODAY: [(18.0, 20.0)]}
+    await setup.start("off")
+    await setup.advance(65)  # 20:05
+    assert setup.client.calls
+    assert setup.monitor.known is True and setup.monitor.accident is None
+    assert setup.coordinator.queue_attributes(setup.coordinator.home)["emergency_start"] is None
+
+    await setup.power("on")
+    assert setup.events == []
+
+
+async def test_real_accident_during_the_switching_is_told_at_once(setup: Setup) -> None:
+    setup.client.answer = _accident()
+    setup.coordinator.home.schedule = {TODAY: [(18.0, 20.0)]}
+    await setup.start("off")
+    await setup.advance(60)  # 20:00
+    assert setup.monitor.accident is not None
+    assert setup.event_types == ["registered"]
+
+
+async def test_accident_registered_later_during_the_switching_replaces_the_schedule(setup: Setup) -> None:
+    setup.client.answer = _accident(message=SCHEDULE_MESSAGE)
+    setup.coordinator.home.schedule = {TODAY: [(18.0, 20.0)]}
+    await setup.start("off")
+    await setup.advance(62)  # 20:02
+    assert setup.events == []
+    setup.client.answer = _accident(accident_id=2)
+    await setup.advance(4)  # the request of 20:05
+    assert setup.event_types == ["registered"]
+
+
+async def test_record_of_the_schedule_counts_from_the_end_of_the_switching(setup: Setup) -> None:
+    setup.client.answer = _accident(message=SCHEDULE_MESSAGE)
+    setup.coordinator.home.schedule = {TODAY: [(18.0, 20.0)]}
+    await setup.start("off")
+    await setup.advance(60)
+    setup.client.answer = ScraperError("down")  # no later answer: the record that is known already is used
+    await setup.advance(29)  # 20:29
+    assert setup.monitor.accident is None and setup.events == []
+    await setup.advance(1)  # 20:30
+    assert setup.monitor.accident is not None
+    assert setup.event_types == ["registered"]
+
+
+@pytest.mark.parametrize(
+    ("schedule", "message", "end", "expected"),
+    [
+        # The outage was cut short from 21:00 to 19:00, but the record still has the old end and its switching
+        ({TODAY: [(18.0, 19.0)]}, SCHEDULE_MESSAGE, "21:30", "2026-12-14T19:00:00+02:00"),
+        ({TODAY: [(18.0, 19.0)]}, SCHEDULE_MESSAGE, "19:30", None),  # follows the schedule
+        ({TODAY: [(18.0, 19.0)]}, SCHEDULE_MESSAGE, None, None),
+        ({TODAY: [(18.0, 19.0)]}, "аварійна перерва", "21:30", None),  # a breakdown has its own time
+        ({TODAY: [(14.0, 16.0)]}, SCHEDULE_MESSAGE, "21:30", None),  # another outage: nothing to compare with
+    ],
+)
+async def test_record_that_was_not_updated_with_the_schedule(
+    setup: Setup, schedule: dict, message: str, end: str | None, expected: str | None
+) -> None:
+    setup.freezer.move_to(_at("18:02:00"))
+    setup.client.answer = _accident(end=end, message=message)
+    setup.coordinator.home.schedule = schedule
+    await setup.start("off")
+    await setup.advance(90)  # 19:32
+    assert setup.monitor.accident is not None
+    assert setup.monitor.attributes()["schedule_end"] == expected
+    assert setup.coordinator.queue_attributes(setup.coordinator.home)["emergency_schedule_end"] == expected
+
+
+@pytest.mark.parametrize(("tomorrow", "outdated"), [({}, False), ({"2026-12-15": []}, True)])
+async def test_midnight_is_the_end_only_when_the_next_day_is_known(
+    setup: Setup, tomorrow: dict, outdated: bool
+) -> None:
+    setup.client.answer = Accident(1, _at("18:01"), _at("01:30", "2026-12-15"), SCHEDULE_MESSAGE, "ГПВ", None)
+    setup.coordinator.home.schedule = {TODAY: [(18.0, 0.0)], **tomorrow}
+    setup.monitor.accident = setup.client.answer
+    assert (setup.monitor.attributes()["schedule_end"] is not None) is outdated
+
+
+async def test_announced_overrun_stays_when_the_schedule_is_extended(setup: Setup) -> None:
+    setup.client.answer = _accident(message=SCHEDULE_MESSAGE)
+    setup.coordinator.home.schedule = {TODAY: [(18.0, 20.0)]}
+    await setup.start("off")
+    await setup.advance(91)  # 20:31
+    setup.coordinator.home.schedule = {TODAY: [(18.0, 21.5)]}
+    await setup.advance(10)
+    assert setup.monitor.accident is not None
+    assert setup.event_types == ["registered"]
+
+
+async def test_power_lost_long_after_a_scheduled_outage_is_checked_at_once(setup: Setup) -> None:
+    setup.coordinator.home.schedule = {TODAY: [(16.0, 18.5)]}  # the switching ended at 19:00
+    await setup.start("on")
+    await setup.power("off")
+    assert len(setup.client.calls) == 1
 
 
 async def test_switching_off_a_few_minutes_early_is_not_checked(setup: Setup) -> None:
@@ -276,6 +375,17 @@ async def test_contract_attributes(setup: Setup) -> None:
     await setup.power("off")
     attributes = setup.coordinator.queue_attributes(home)
     assert [attributes[key] for key in keys] == ["2026-12-14T18:01:00+02:00", None, None]
+
+
+async def test_contract_carries_the_text_of_poe(setup: Setup) -> None:
+    home = setup.coordinator.home
+    await setup.start("on")
+    assert setup.coordinator.queue_attributes(home)["emergency_message"] is None
+
+    setup.client.answer = _accident(message="зареєстрована аварійна перерва")
+    await setup.power("off")
+    assert setup.coordinator.queue_attributes(home)["emergency_message"] == "зареєстрована аварійна перерва"
+    assert "emergency_message" not in setup.coordinator.queue_attributes(setup.coordinator.queue_state("1-1"))
 
 
 async def test_scheduled_outage_is_told_apart(setup: Setup) -> None:

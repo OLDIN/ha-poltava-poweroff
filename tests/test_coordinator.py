@@ -380,3 +380,25 @@ def test_corrupted_last_change_is_ignored() -> None:
     assert QueueState.from_json("4-1", {"schedule": {}, "schedule_last_change": good}).last_change == [
         {"date": "2026-12-14", "type": "changed", "before": [{"start": 20.0, "end": 22.5}], "after": []}
     ]
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        ("2026-12-14T17:59:59+02:00", None),
+        # Known already during the outage: attributes are refreshed only every 5 minutes, not at its end
+        ("2026-12-14T18:00:00+02:00", "2026-12-14T20:30:00+02:00"),
+        ("2026-12-14T19:59:59+02:00", "2026-12-14T20:30:00+02:00"),
+        ("2026-12-14T20:00:00+02:00", "2026-12-14T20:30:00+02:00"),
+        ("2026-12-14T20:29:59+02:00", "2026-12-14T20:30:00+02:00"),
+        ("2026-12-14T20:30:00+02:00", None),
+        ("2026-12-15T00:10:00+02:00", "2026-12-15T00:30:00+02:00"),  # after an outage of yesterday
+    ],
+)
+async def test_switching_until(hass: HomeAssistant, freezer, now: str, expected: str | None) -> None:
+    """POE keeps half an hour after every outage for switching: the power may still be off."""
+    await hass.config.async_set_time_zone("Europe/Kyiv")
+    freezer.move_to(now)
+    coord = _make(hass)
+    coord.home.schedule = {"2026-12-14": [(18.0, 20.0), (22.0, 0.0)]}
+    assert coord.queue_attributes(coord.home)["switching_until"] == expected

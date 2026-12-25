@@ -9,8 +9,9 @@ HTML format as the real sites (in Ukrainian, like the sites) and has test endpoi
   POST /_test/delay  {"seconds": 2}  — slow site (shows the card's loading state)
   POST /_test/poe    {"mode": "..."} — poe.pl.ua on its own: same | ok | down | empty | timeout
                                         (same = follow /_test/mode; empty = "not published")
-  POST /_test/accident {"mode": "none", "minutes": 180}
-                                      — address status: none | accident | ambiguous | down
+  POST /_test/accident {"mode": "none", "minutes": 180, "ago": 0}   ("ago": minutes since it began)
+                                      — address status: none | accident | scheduled | ambiguous | down
+                                        (scheduled = an outage of the hourly schedule registered as an accident)
 
 Also mocks the address search (search-disconnection-cabinet.php, disconnectinforesult-cabinet.php);
 /_test/state counts status requests in "address_hits".
@@ -169,14 +170,18 @@ def build_app() -> web.Application:
             item.update(
                 fn_accident_message="Увага! За вказаною адресою зареєстровано декілька підключень.", gav_message=""
             )
-        if mode == "accident":
+        if mode in ("accident", "scheduled"):
             start, end = app["accident"]["start"], app["accident"]["end"]
+            reason = {
+                "accident": "аварійна перерва в електропостачанні",
+                "scheduled": "перерва в електропостачанні внаслідок застосування графіку погодинних відключень (ГПВ)",
+            }[mode]
             item.update(
                 message_type=3,
-                accident_id=1,
+                accident_id={"accident": 1, "scheduled": 2}[mode],
                 accident_str=start.strftime("%d.%m.%Y %H:%M"),
                 fn_accident_message=(
-                    f"зареєстрована аварійна перерва в електропостачанні {start:%d.%m.%Y} р. з {start:%H} годин(и)  "
+                    f"зареєстрована {reason} {start:%d.%m.%Y} р. з {start:%H} годин(и)  "
                     f"{start:%M}  хвилин(и). Очікуваний час закінчення перерви в електропостачанні: "
                     f"{end:%d.%m.%Y} р. о {end:%H}  годин(и)  {end:%M} хвилин(и)."
                 ),
@@ -187,7 +192,11 @@ def build_app() -> web.Application:
     async def set_accident(request: web.Request) -> web.Response:
         body = await request.json()
         now = datetime.now(ZoneInfo("Europe/Kyiv")).replace(second=0, microsecond=0)
-        app["accident"] = {"mode": body["mode"], "start": now, "end": now + timedelta(minutes=body.get("minutes", 180))}
+        app["accident"] = {
+            "mode": body["mode"],
+            "start": now - timedelta(minutes=body.get("ago", 0)),
+            "end": now + timedelta(minutes=body.get("minutes", 180)),
+        }
         return web.json_response({"ok": True, "mode": body["mode"]})
 
     async def set_poe(request: web.Request) -> web.Response:
