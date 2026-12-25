@@ -56,7 +56,7 @@ Other regions can be added as new sources, see [Adding a schedule source](#addin
 
 | Entity | Description |
 |---|---|
-| `sensor.power_state` | `Power ON` / `Power OFF` right now, by the schedule. Attributes: today's and tomorrow's periods, `next_off`, `next_on`, `queue`, freshness flags (see below) |
+| `sensor.power_state` | `Power ON` / `Power OFF` right now, by the schedule. Attributes: today's and tomorrow's periods, `next_off`, `next_on`, `switching_until` (during an outage and the half hour after it), `queue`, freshness flags (see below) |
 | `sensor.next_power_off` | When the next outage starts |
 | `sensor.next_power_on` | When power returns (end of the current or next outage) |
 | `sensor.schedule_updated` | When the schedule on the site last **changed** |
@@ -125,16 +125,23 @@ again. `unavailable` / `unknown` neither starts nor stops it.
 
 | Entity | Description |
 |---|---|
-| `binary_sensor.poweroff_emergency` | `on` = an accident is registered, `off` = none or nothing to watch, `unknown` = watching, but poe.pl.ua does not answer. Attributes: `start`, `expected_end`, `return_at`, `message`, `queue_info`, `planned_message`, `scheduled`, `monitoring`, `last_checked`, `data_stale` |
+| `binary_sensor.poweroff_emergency` | `on` = an accident is registered, `off` = none or nothing to watch, `unknown` = watching, but poe.pl.ua does not answer. Attributes: `start`, `expected_end`, `return_at`, `message`, `queue_info`, `planned_message`, `scheduled`, `schedule_end`, `monitoring`, `last_checked`, `data_stale` |
 | `event.poweroff_emergency` | `registered`, `end_changed`, `cleared` (power returned or the record is gone), with the same attributes |
 
 `return_at` is the expected end of the accident, or the end of the scheduled outage that covers that moment if it is
-later. While monitoring, `sensor.power_state` also has `emergency_start`, `emergency_end`, `emergency_return` and
-`emergency_scheduled` for the card.
+later. While monitoring, `sensor.power_state` also has `emergency_start`, `emergency_end`, `emergency_return`,
+`emergency_scheduled` and `emergency_message` for the card: a tap on the next-outage line or chip opens the
+text of poe.pl.ua, word for word.
 
 poe.pl.ua also registers an outage of the hourly schedule (ГПВ) this way, e.g. when it runs past the schedule.
 `scheduled` is `true` for such a record (its message names the schedule), and the card then says "Довше за графік"
-instead of "Аварія".
+instead of "Аварія". poe.pl.ua keeps the half hour after every scheduled outage for switching the queues, so until it is
+over such a record is not reported at all; a real accident is reported at once.
+
+When poe.pl.ua cuts an outage short, it often leaves the old end time in the record. `schedule_end` (and
+`emergency_schedule_end` on `sensor.power_state`) is then the end by the current schedule, otherwise it is empty. The
+card gives the time of such a record as the latest one, "Увімкнуть до 16:00 · довше за графік, можуть і раніше", and
+says that it may be outdated.
 
 ### Blueprints
 
@@ -240,6 +247,8 @@ When the sensor agrees with the schedule, the card looks as usual. When it does 
 
 - **Off while the schedule says on**: *«Світла немає з 18:08 · за графіком світло є»*. The battery chip shows when the
   battery runs out without a margin, because nothing says when the power returns.
+- **Still off in the half hour after a scheduled outage**: *«Увімкнуть до 14:30 · йде перемикання, світла немає з 13:01»*.
+  poe.pl.ua keeps this half hour for switching the queues, so a return a few minutes late is not a problem yet.
 - **On while the schedule says off**: *«Світло є · за графіком відключення до 22:30»*.
 - On today's spiral, the time up to now takes the colour of the real state, minute by minute, so finished outages
   stay visible after the power is back; the time ahead stays the schedule. The past comes from HA's history

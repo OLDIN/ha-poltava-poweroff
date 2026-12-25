@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.6.0';
+const CARD_VERSION = '1.6.1';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -54,6 +54,9 @@ function minuteOfDay(ms) {
 }
 
 const QUEUES = ['1.1', '1.2', '2.1', '2.2', '3.1', '3.2', '4.1', '4.2', '5.1', '5.2', '6.1', '6.2'];
+
+// Says that a tap opens the text of poe.pl.ua
+const POE_ICON = '<ha-icon icon="mdi:information-outline"></ha-icon>';
 
 const CARD_STYLES = `
   poweroff-timeline-card ha-card { overflow: visible; font-family: ${FONT_STACK}; }
@@ -185,8 +188,9 @@ const CARD_STYLES = `
   .center-stats tspan:last-child { fill: #65a46f; }
   .center-loading { font-size: 18px; font-weight: 500; }
 
-  .legend { display: flex; gap: 4px 18px; flex-wrap: wrap; justify-content: center; font-size: 14px; color: var(--secondary-text-color, #b5b5b5); }
+  .legend { display: grid; grid-template-columns: repeat(2, max-content); gap: 6px 24px; justify-content: center; font-size: 14px; color: var(--secondary-text-color, #b5b5b5); }
   .legend-item { display: flex; align-items: center; gap: 6px; }
+  .legend-item:last-child:nth-child(odd) { grid-column: 1 / -1; justify-self: center; } /* the third one, alone in its row */
   .legend-dot { width: 18px; height: 18px; border-radius: 4px; }
   .next-line { font-size: 14px; color: var(--secondary-text-color, #b5b5b5); }
   .next-line b { font-weight: 600; color: var(--primary-text-color); white-space: nowrap; }
@@ -197,6 +201,12 @@ const CARD_STYLES = `
   .chip small { display: block; font-size: 12px; color: var(--secondary-text-color, #b5b5b5); }
   .chip.ok small { color: rgb(144 238 144); }
   .chip.short small { color: #ff7f7c; }
+
+  /* The text of poe.pl.ua: a popup over the chips or the next line, opened like the one of "Графік оновлено" */
+  .poe-wrap { position: relative; }
+  .poe-more { border: none; font: inherit; color: inherit; cursor: pointer; }
+  .poe-more ha-icon { --mdc-icon-size: 14px; vertical-align: -2px; }
+  .next-line .poe-more { background: none; padding: 4px 8px; }
 
   .info-banner, .stale-banner {
     display: flex;
@@ -244,7 +254,7 @@ const CARD_STYLES = `
 
   /* Tooltip above the "Графік оновлено" line: hover/focus on desktop, tap on phones */
   .updated-wrap { position: relative; display: inline-flex; justify-content: center; }
-  .updated-tooltip {
+  .updated-tooltip, .poe-tooltip {
     position: absolute;
     bottom: calc(100% + 10px);
     left: 50%;
@@ -282,6 +292,16 @@ const CARD_STYLES = `
     opacity: 1;
     visibility: visible;
     transform: translate(-50%, 0);
+  }
+  .poe-tooltip { display: grid; gap: 6px; width: 100%; max-width: none; overflow-wrap: anywhere; }
+  .poe-more:focus-visible ~ .poe-tooltip,
+  .poe-wrap.open .poe-tooltip {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0);
+  }
+  @media (hover: hover) {
+    .poe-more:hover ~ .poe-tooltip { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
   }
   .tooltip-row { display: flex; align-items: flex-start; gap: 6px; }
   .tooltip-row ha-icon { flex-shrink: 0; margin-top: 1px; }
@@ -425,6 +445,7 @@ class PowerOffTimelineCard extends HTMLElement {
     this._localQueue = undefined; // the queue this device shows; read from localStorage on first use
     this._remote = null; // schedule of that queue, asked from the integration
     this._showDetails = false;
+    this._showPoe = false; // the popup with the text of poe.pl.ua
     this._queueEntityId = null;
     this._lastBatteryState = undefined;
     this._lastPowerState = undefined;
@@ -599,6 +620,10 @@ class PowerOffTimelineCard extends HTMLElement {
         this._showDetails = !this._showDetails;
         this.updateTimeline();
       }
+      if (target.dataset.action === 'toggle-poe') {
+        this._showPoe = !this._showPoe;
+        this.updateTimeline();
+      }
     });
     this.card.appendChild(this.content);
   }
@@ -756,16 +781,22 @@ class PowerOffTimelineCard extends HTMLElement {
       grid.scheduleKnown = attrs.today_known !== false;
     }
     const emergency = isHome ? this.emergencyState(sensor, now, grid, powerRuns) : null;
+    // A scheduled outage has just ended and the queues are being switched: the power is due any minute
+    const switching = grid && !grid.on && !grid.scheduledOff && !emergency ? new Date(attrs.switching_until || NaN) : null;
+    const switchingUntil = switching && switching > now ? switching : null;
+    if (grid) grid.switchingUntil = switchingUntil;
+    if (!emergency) this._showPoe = false;
 
     // Show tomorrow automatically when today's outages are over (or there are none)
-    // and tomorrow has a schedule. A shown accident keeps today. Once the user picked a tab manually, leave it alone.
+    // and tomorrow has a schedule. A shown accident or power that is still to return keeps today.
+    // Once the user picked a tab manually, leave it alone.
     if (!this._userPickedTab && this.config.auto_tomorrow !== false && tomorrowPeriods.length > 0) {
       const nowHours = now.getHours() + now.getMinutes() / 60;
       const hasFutureToday = todayPeriods.some((period) => {
         const end = Number(period.end) === 0 ? 24 : Number(period.end);
         return end > nowHours;
       });
-      this.selectedTab = hasFutureToday || emergency ? 'today' : 'tomorrow';
+      this.selectedTab = hasFutureToday || emergency || switchingUntil ? 'today' : 'tomorrow';
     }
 
     const periods = this.selectedTab === 'today' ? todayPeriods : tomorrowPeriods;
@@ -803,9 +834,9 @@ class PowerOffTimelineCard extends HTMLElement {
       });
     }
 
-    const returnAt = emergency && emergency.ret;
-    // Off against the schedule: nothing says when the power returns, unless an accident gives a time.
-    const returnUnknown = emergency ? !returnAt : Boolean(grid && !grid.on && !grid.scheduledOff);
+    const returnAt = emergency ? emergency.ret : switchingUntil;
+    // Off against the schedule: nothing says when the power returns, unless an accident or the switching gives a time.
+    const returnUnknown = emergency ? !returnAt : Boolean(grid && !grid.on && !grid.scheduledOff && !switchingUntil);
     const powerBackAt = returnAt ? returnAt.toISOString() : (sensor.attributes || {}).next_on;
 
     // The battery powers the home, so it is shown only for the home queue.
@@ -844,7 +875,7 @@ class PowerOffTimelineCard extends HTMLElement {
         </div>
         ${battery || charge
           ? this.renderStatusChips(nextOff, nextOn, battery, charge, grid, emergency)
-          : `<div class="next-line">${this.renderNextLine(nextOff, nextOn, loading, grid, emergency)}</div>`}
+          : this.renderNextLine(nextOff, nextOn, loading, grid, emergency)}
         ${loading ? this.renderLoadingLine(shownQueue) : this.renderUpdatedLine(entity)}
       </div>
     `;
@@ -959,6 +990,9 @@ class PowerOffTimelineCard extends HTMLElement {
       ret: ret && ret > now ? ret : null,
       // POE registered an outage of the hourly schedule that runs longer, not a breakdown
       scheduled: attrs.emergency_scheduled === true,
+      // Set when the record promises a later time than the schedule: POE may not have updated it
+      scheduleEnd: date(attrs.emergency_schedule_end),
+      message: attrs.emergency_message,
     };
   }
 
@@ -1118,10 +1152,13 @@ class PowerOffTimelineCard extends HTMLElement {
    */
   renderStatusChips(nextOff, nextOn, battery, charge, grid = null, emergency = null) {
     const next = this.nextEvent(nextOff, nextOn, grid, emergency);
+    const poe = this.renderPoeTooltip(emergency);
     const chip = (kind, color, big, small, state = '') =>
       `<div class="chip chip-${kind}${state ? ` ${state}` : ''}"><i class="chip-bar" style="background:${color}"></i><div><b>${big}</b><small>${small}</small></div></div>`;
     const powerColor = next.kind === 'on' || next.kind === 'back' ? 'rgb(144 238 144)' : 'rgb(255 182 193)';
-    const chips = [chip('next', powerColor, next.value, next.label)];
+    const chips = [poe
+      ? `<button ${this.poeButtonAttributes()} class="chip chip-next poe-more"><i class="chip-bar" style="background:${powerColor}"></i><div><b>${next.value}</b><small>${next.label} ${POE_ICON}</small></div></button>`
+      : chip('next', powerColor, next.value, next.label)];
     if (charge) {
       const small = charge.ok === null
         ? 'зарядка'
@@ -1147,7 +1184,7 @@ class PowerOffTimelineCard extends HTMLElement {
         }
       }
     }
-    return `<div class="status-chips">${chips.join('')}</div>`;
+    return `<div class="status-chips${poe ? ` ${this.poeWrapClass()}` : ''}">${chips.join('')}${poe}</div>`;
   }
 
   /** "HH:MM", with "завтра" (tomorrow) in front when the moment is not today. */
@@ -1225,7 +1262,7 @@ class PowerOffTimelineCard extends HTMLElement {
         return ms >= dayEnd ? 1440 : minutes(ms);
       };
       const from = onDay(emergency.from);
-      const to = onDay((emergency.end > now ? emergency.end : now).getTime());
+      const to = onDay((emergency.end > now && !emergency.scheduleEnd ? emergency.end : now).getTime());
       const pieces = [];
       for (let i = Math.floor(from / 30); i * 30 < to; i += 1) {
         const start = Math.max(from, i * 30);
@@ -1309,6 +1346,24 @@ class PowerOffTimelineCard extends HTMLElement {
       </div>`;
   }
 
+  /** What poe.pl.ua says about the address, word for word, and a remark when its time may be outdated. */
+  renderPoeTooltip(emergency) {
+    if (!emergency || !emergency.message) return '';
+    const { scheduleEnd, ret } = emergency;
+    const remark = scheduleEnd && ret
+      ? `<div>За графіком відключення було до ${this.formatPast(scheduleEnd)}. Обленерго часто оновлює цей запис із запізненням, тож час може бути неточним.</div>`
+      : '';
+    return `<div class="poe-tooltip" id="pot-poe-tooltip" role="tooltip"><div>Полтаваобленерго: ${this.escape(emergency.message)}</div> ${remark}</div>`;
+  }
+
+  poeWrapClass() {
+    return `poe-wrap${this._showPoe ? ' open' : ''}`;
+  }
+
+  poeButtonAttributes() {
+    return `type="button" data-action="toggle-poe" aria-describedby="pot-poe-tooltip" aria-expanded="${this._showPoe}"`;
+  }
+
   createSpiralPath(startRadius, endRadius, width, startAngle, endAngle) {
     const x1 = startRadius * Math.sin(startAngle);
     const y1 = startRadius * -Math.cos(startAngle);
@@ -1338,9 +1393,13 @@ class PowerOffTimelineCard extends HTMLElement {
    */
   renderNextLine(nextOff, nextOn, loading, grid = null, emergency = null) {
     if (loading) {
-      return 'Наступне відключення: …';
+      return '<div class="next-line">Наступне відключення: …</div>';
     }
-    return this.nextEvent(nextOff, nextOn, grid, emergency).line;
+    const { line } = this.nextEvent(nextOff, nextOn, grid, emergency);
+    const poe = this.renderPoeTooltip(emergency);
+    return poe
+      ? `<div class="next-line ${this.poeWrapClass()}"><button ${this.poeButtonAttributes()} class="poe-more">${line} ${POE_ICON}</button>${poe}</div>`
+      : `<div class="next-line">${line}</div>`;
   }
 
   /** The next event as { kind, label, value, line }: `line` is the sentence, `label` and `value` feed a chip. */
@@ -1354,9 +1413,10 @@ class PowerOffTimelineCard extends HTMLElement {
       { kind, label, value, line: `<b>${value}</b> · ${label.charAt(0).toLowerCase()}${label.slice(1)}` }
     );
     if (emergency) {
-      const { since, end, ret, scheduled } = emergency;
+      const { since, end, ret, scheduled, scheduleEnd } = emergency;
       const off = `Світла немає з ${this.formatPast(since)}`;
       const name = this.emergencyName(emergency);
+      if (ret && scheduleEnd) return actual('emergency', `Увімкнуть до ${when(ret)}`, `${name}, можуть і раніше`);
       if (ret) {
         const scheduleFollows = end && end.getTime() !== ret.getTime();
         const until = scheduled ? 'Продовжили до' : 'Аварія до';
@@ -1372,6 +1432,9 @@ class PowerOffTimelineCard extends HTMLElement {
       if (!grid.on && !(grid.scheduledOff && ahead)) {
         const since = new Date(grid.since);
         const from = valid(since) && since.toDateString() === now.toDateString() ? ` з ${this.formatTime(grid.since)}` : '';
+        if (grid.switchingUntil) {
+          return actual('switching', `Увімкнуть до ${when(grid.switchingUntil)}`, `Йде перемикання, світла немає${from}`);
+        }
         let label = grid.scheduledOff ? 'Час увімкнення невідомий' : 'За графіком світло є';
         if (!grid.scheduleKnown) label = 'Графіка на сьогодні немає';
         return actual('unplanned', `Світла немає${from}`, label);

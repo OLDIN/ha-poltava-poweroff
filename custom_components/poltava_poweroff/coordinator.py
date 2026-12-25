@@ -36,6 +36,7 @@ from .const import (
     STATE_ON,
     STORAGE_KEY,
     STORAGE_VERSION,
+    SWITCHING_TIME,
     UPDATE_INTERVAL,
     PowerOffGroup,
     group_display,
@@ -391,6 +392,7 @@ class PoltavaPowerOffCoordinator(DataUpdateCoordinator):
             "poweroff_periods_tomorrow": [{"start": p.start, "end": p.end} for p in state.tomorrow_periods],
             "next_off": _iso(self._next_change(state, on=False)),
             "next_on": _iso(self._next_change(state, on=True)),
+            "switching_until": _iso(self._switching_until(state)),
             "queue": group_display(state.group),
             "today_known": state.today_known,
             "tomorrow_known": state.tomorrow_known,
@@ -440,6 +442,18 @@ class PoltavaPowerOffCoordinator(DataUpdateCoordinator):
             if start > now:
                 return start  # start of the next one (skip the outage in progress)
         return None
+
+    def _switching_until(self, state: QueueState) -> datetime | None:
+        """End of the switching time after the current or just ended outage: the power may be off until then.
+
+        Given already during the outage: nothing refreshes the attributes at the moment it ends.
+        """
+        now = dt_util.now()
+        until = None
+        for start, end in self.intervals(state):
+            if start <= now < end + SWITCHING_TIME:
+                until = end + SWITCHING_TIME
+        return until
 
     @property
     def next_poweroff(self) -> datetime | None:
