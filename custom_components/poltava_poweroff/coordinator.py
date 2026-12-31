@@ -3,7 +3,7 @@
 Key ideas:
   * the schedule is stored by **absolute date** (not "today/tomorrow") and cached on disk:
     site down -> keep showing the last good schedule; HA restart -> schedule from cache;
-    at midnight "tomorrow" becomes "today" by itself;
+    at midnight "tomorrow" becomes "today" without a request (__init__.py has the entities rewrite their states);
   * the configured ("home") queue drives sensors, the calendar and automations and is always polled;
   * the "view" queue (select entity) is for the card only; in the background only the home queue
     and the last selected one are polled, others come from cache or are fetched on switch.

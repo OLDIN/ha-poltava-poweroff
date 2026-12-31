@@ -1,3 +1,5 @@
+# Tests read the states and registry entries they expect to exist.
+# mypy: disable-error-code="union-attr,index,import-untyped"
 """Integration test: a real HA core sets up the integration; the site goes down after the first fetch."""
 
 from __future__ import annotations
@@ -8,9 +10,10 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
-from custom_components.poltava_poweroff.const import DOMAIN, POWEROFF_GROUP_CONF
+from custom_components.poltava_poweroff.const import DOMAIN, POWEROFF_GROUP_CONF, STATE_OFF
 from custom_components.poltava_poweroff.sources.energy_ua import ScraperError
 from custom_components.poltava_poweroff.entities import PowerOffPeriod
 
@@ -45,6 +48,49 @@ async def test_setup_and_outage_keeps_sensors(hass: HomeAssistant) -> None:
     assert state.attributes["poweroff_periods_tomorrow"] == [{"start": 9.0, "end": 11.0}]
     assert state.attributes["data_stale"] is True
     assert "502" in state.attributes["last_error"]
+
+
+async def test_tomorrow_becomes_today_at_midnight_without_a_poll(hass: HomeAssistant, freezer) -> None:
+    """2026-12-31: until the first poll after midnight the card showed yesterday's schedule as today's."""
+    await hass.config.async_set_time_zone("Europe/Kyiv")
+    freezer.move_to("2026-12-30T23:58:41+02:00")
+    entry = MockConfigEntry(domain=DOMAIN, data={POWEROFF_GROUP_CONF: "1-1"}, title="Poltava")
+    entry.add_to_hass(hass)
+    site = AsyncMock(return_value=([PowerOffPeriod(12, 16, True)], [PowerOffPeriod(0, 5, False)]))
+    with patch(SCRAPER, site):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        polls = site.await_count
+
+        freezer.move_to("2026-12-31T00:00:01+02:00")
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+        assert site.await_count == polls  # the next poll is due at 00:03:41
+        for entity_id in ("sensor.power_state", "sensor.next_power_off", "select.poweroff_view_queue"):
+            attributes = hass.states.get(entity_id).attributes
+            assert attributes["poweroff_periods_today"] == [{"start": 0.0, "end": 5.0}], entity_id
+            assert attributes["poweroff_periods_tomorrow"] == [], entity_id
+            assert attributes["tomorrow_known"] is False, entity_id
+        assert hass.states.get("sensor.power_state").state == STATE_OFF
+
+
+async def test_midnight_refresh_stops_with_the_entry(hass: HomeAssistant, freezer) -> None:
+    await hass.config.async_set_time_zone("Europe/Kyiv")
+    freezer.move_to("2026-12-30T23:58:41+02:00")
+    entry = MockConfigEntry(domain=DOMAIN, data={POWEROFF_GROUP_CONF: "1-1"}, title="Poltava")
+    entry.add_to_hass(hass)
+    with patch(SCRAPER, AsyncMock(return_value=([PowerOffPeriod(12, 16, True)], None))):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        refreshes = []
+        entry.runtime_data.async_add_listener(lambda: refreshes.append(dt_util.now()))
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+        freezer.move_to("2026-12-31T00:00:01+02:00")
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+    assert refreshes == []
 
 
 async def test_view_queue_select(hass: HomeAssistant) -> None:
