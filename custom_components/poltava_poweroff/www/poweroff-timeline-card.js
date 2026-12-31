@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.7.0';
+const CARD_VERSION = '1.7.1';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -181,15 +181,14 @@ const CARD_STYLES = `
   .spiral-center-text { fill: #b1b1b1; text-anchor: middle; }
   .center-date { font-size: 15px; font-weight: 600; fill: #8f8f8f; }
   .center-state { font-weight: 800; fill: #aab1b6; }
-  .center-until { font-size: 19px; font-weight: 700; fill: #e6e6e6; }
-  .center-left { font-size: 14px; font-weight: 500; fill: #9b9b9b; }
+  .center-sub { font-size: 17px; font-weight: 600; fill: #e6e6e6; }
+  .center-totals { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .center-unit { font-weight: 500; fill: #9b9b9b; }
   .center-loading { font-size: 18px; font-weight: 500; }
 
-  /* Wraps on a narrow card: the items with hours are long */
   .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: center; font-size: 13.5px; color: var(--secondary-text-color, #b5b5b5); }
   .legend-item { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
   .legend-dot { width: 14px; height: 14px; border-radius: 4px; }
-  .legend-item b { font-weight: 600; color: var(--primary-text-color); }
   .intervals { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
   .interval { padding: 4px 7px; border-radius: 8px; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--primary-text-color); background: var(--secondary-background-color, rgba(127, 127, 127, 0.14)); }
   .interval.past { opacity: 0.45; text-decoration: line-through; }
@@ -885,8 +884,9 @@ class PowerOffTimelineCard extends HTMLElement {
     const chargeMark = charge && charge.done.toDateString() === displayDate.toDateString() ? charge : null;
 
     const viewEntity = { ...entity, attributes: { ...attrs, queue: shownQueue } };
-    const dayKnown = !loading && attrs[isTodayTab ? 'today_known' : 'tomorrow_known'] !== false;
     const center = loading ? null : this.centerState(this.selectedTab, attrs, pattern, nextOff, nextOn, grid, emergency);
+    // Pink and green are named by the centre; the legend is for the colours that turn up only sometimes
+    const legend = (keptOn ? this.renderKeptOnLegend() : '') + (emergency ? this.renderEmergencyLegend(emergency) : '');
     this.content.innerHTML = `
       <div class="spiral-wrapper">
         ${this.renderViewBanner(queueObj, shownQueue)}
@@ -894,11 +894,7 @@ class PowerOffTimelineCard extends HTMLElement {
         ${this.renderSpiral(pattern, currentIndex, displayDate, viewEntity, this.selectedTab, loading, batteryMark, chargeMark, powerRuns, emergency, center)}
         ${loading ? '' : this.renderNoDataNote(entity)}
         ${this.renderIntervals(periods, this.selectedTab, now, loading)}
-        <div class="legend">
-          ${this.renderLegend(pattern, dayKnown)}
-          ${keptOn ? this.renderKeptOnLegend() : ''}
-          ${emergency ? this.renderEmergencyLegend(emergency) : ''}
-        </div>
+        ${legend ? `<div class="legend">${legend}</div>` : ''}
         ${battery || charge
           ? this.renderStatusChips(nextOff, nextOn, battery, charge, grid, emergency)
           : this.renderNextLine(nextOff, nextOn, loading, grid, emergency)}
@@ -919,15 +915,21 @@ class PowerOffTimelineCard extends HTMLElement {
   }
 
   /**
-   * What the centre of the ring says, as { state, tone, until, left }: the power now and until when on the
-   * today tab, the hours without power on the tomorrow tab. `tone` is `on`, `off` or `none`.
+   * What the centre of the ring says, as { state, tone, sub, totals }: the power now and how long it stays so
+   * on the today tab, and the hours of the day without and with power on both tabs. `tone` is `on`, `off`
+   * or `none`. A time that an interval under the ring or the line below already gives is not repeated:
+   * `sub` then says how long is left.
    */
   centerState(tab, attrs, pattern, nextOff, nextOn, grid, emergency) {
-    const plain = (state, tone = 'none', until = '') => ({ state, tone, until, left: '' });
+    const off = (pattern.match(/0/g) || []).length / 2;
+    const known = attrs[tab === 'today' ? 'today_known' : 'tomorrow_known'] !== false;
+    const totals = off && (known || tab !== 'today')
+      ? { off: this.formatHours(off), on: this.formatHours(24 - off) }
+      : null;
+    const plain = (state, tone = 'none', sub = '') => ({ state, tone, sub, totals: null });
     if (tab !== 'today') {
-      const off = (pattern.match(/0/g) || []).length / 2;
-      if (attrs.tomorrow_known === false && !off) return plain('Ще немає', 'none', 'графіка');
-      return off ? plain(`${this.formatHours(off)} год`, 'off', 'без світла') : plain('Без відключень', 'on');
+      if (totals) return { ...plain(''), totals };
+      return attrs.tomorrow_known === false ? plain('Ще немає', 'none', 'графіка') : plain('Без відключень', 'on');
     }
     if (attrs.today_known === false && !grid && !emergency) return plain('Немає', 'none', 'графіка');
     const { kind } = this.nextEvent(nextOff, nextOn, grid, emergency);
@@ -941,16 +943,13 @@ class PowerOffTimelineCard extends HTMLElement {
     if (kind === 'on') until = date(nextOn);
     if (kind === 'emergency') until = emergency.ret || null;
     if (kind === 'switching') until = grid.switchingUntil;
-    const now = new Date();
-    let untilText = until ? `до ${this.formatWhen(until)}` : '';
-    if (!until && kind === 'off') untilText = 'відключень немає';
-    if (!until && !powered) untilText = 'час невідомий';
-    return {
-      state: powered ? 'Світло є' : 'Світла немає',
-      tone: powered ? 'on' : 'off',
-      until: untilText,
-      left: until && until > now ? `ще ${this.formatSpan(until - now)}` : '',
-    };
+    // Today's time is the edge of the outlined interval; an accident and switching name theirs in the line below
+    const shownBelow = until && (kind === 'emergency' || kind === 'switching' || !this.isTomorrow(until));
+    let sub = '';
+    if (until) sub = shownBelow && until > new Date() ? `ще ${this.formatSpan(until - new Date())}` : `до ${this.formatWhen(until)}`;
+    else if (kind === 'off') sub = 'відключень немає';
+    else if (!powered) sub = 'час невідомий';
+    return { state: powered ? 'Світло є' : 'Світла немає', tone: powered ? 'on' : 'off', sub, totals };
   }
 
   /** The outages of the shown day as text: the exact times are hard to read from the ring. */
@@ -973,19 +972,6 @@ class PowerOffTimelineCard extends HTMLElement {
         return `<span class="${classes.join(' ')}">${clock(start)}–${clock(end)}</span>`;
       });
     return `<div class="intervals" style="--pot-off:${this.palette().off}">${items.join('')}</div>`;
-  }
-
-  /** The two colours of the ring, with the hours of each when the day is known. */
-  renderLegend(pattern, known) {
-    const { off, on } = this.palette();
-    const hours = (slot) => this.formatHours((pattern.match(new RegExp(slot, 'g')) || []).length / 2);
-    const item = (color, counted, name) => `
-          <div class="legend-item">
-            <span class="legend-dot" style="background:${color};"></span>
-            <span>${known ? counted : name}</span>
-          </div>`;
-    return item(off, `<b>${hours('0')} год</b> без світла`, 'Відключення')
-      + item(on, `<b>${hours('1')} год</b> зі світлом`, 'Світло є');
   }
 
   buildPattern(periods) {
@@ -1251,8 +1237,9 @@ class PowerOffTimelineCard extends HTMLElement {
   }
 
   /**
-   * Chips under the legend when a battery or charge sensor is set: the next outage, when charging
-   * finishes and when the battery runs out. The coloured bar of a chip is the key for its mark on the spiral.
+   * Chips under the ring when a battery or charge sensor is set: when charging finishes and when the battery
+   * runs out, and the next event when the centre and the intervals do not say it (an accident, switching).
+   * The coloured bar of a chip is the key for its mark on the spiral.
    * The small line says whether it fits: green with a margin, red with how much is missing.
    */
   renderStatusChips(nextOff, nextOn, battery, charge, grid = null, emergency = null) {
@@ -1261,7 +1248,8 @@ class PowerOffTimelineCard extends HTMLElement {
     const chip = (kind, color, big, small, state = '') =>
       `<div class="chip chip-${kind}${state ? ` ${state}` : ''}"><i class="chip-bar" style="background:${color}"></i><div><b>${big}</b><small>${small}</small></div></div>`;
     const powerColor = next.kind === 'on' || next.kind === 'back' ? this.palette().on : this.palette().off;
-    const chips = [poe
+    // A plain outage of the schedule is the outlined interval above
+    const chips = next.kind === 'on' || next.kind === 'off' ? [] : [poe
       ? `<button ${this.poeButtonAttributes()} class="chip chip-next poe-more"><i class="chip-bar" style="background:${powerColor}"></i><div><b>${next.value}</b><small>${next.label} ${POE_ICON}</small></div></button>`
       : chip('next', powerColor, next.value, next.label)];
     if (charge) {
@@ -1398,12 +1386,28 @@ class PowerOffTimelineCard extends HTMLElement {
     // The hole of the ring is narrow: a longer state is set smaller
     const size = (text) => (text.length <= 8 ? 34 : 23);
     const tone = center && center.tone !== 'none' ? ` style="fill:${palette[center.tone]}"` : '';
-    const line = (name, y, text) => (text ? `<text class="spiral-center-text center-${name}" x="0" y="${y}">${this.escape(text)}</text>` : '');
-    const state = center
-      ? `<text class="spiral-center-text center-state ${center.tone}" x="0" y="0" font-size="${size(center.state)}"${tone}>${this.escape(center.state)}</text>
-          ${line('until', 30, center.until)}
-          ${line('left', 56, center.left)}`
-      : '<text class="spiral-center-text center-loading" x="0" y="10">оновлюю…</text>';
+    const text = (name, y, value, attrs = '') => (
+      value ? `<text class="spiral-center-text center-${name}" x="0" y="${y}"${attrs}>${this.escape(value)}</text>` : ''
+    );
+    // Hours of the day without and with power, in the colours of the ring: they name the colours too
+    const totals = (y, fontSize) => (center && center.totals
+      ? `<text class="spiral-center-text center-totals" x="0" y="${y}" font-size="${fontSize}">`
+        + `<tspan class="off" style="fill:${palette.off}">−${center.totals.off}</tspan>`
+        + `<tspan class="on" dx="10" style="fill:${palette.on}">+${center.totals.on}</tspan>`
+        + '<tspan class="center-unit" dx="6">год</tspan></text>'
+      : '');
+    let state = '<text class="spiral-center-text center-loading" x="0" y="10">оновлюю…</text>';
+    let dateY = -34;
+    if (center && !center.state) {
+      state = totals(8, 22);
+    } else if (center) {
+      // With the totals there are four lines: the block moves up to stay in the middle
+      const up = center.totals ? 12 : 0;
+      dateY -= up;
+      state = `${text(`state ${center.tone}`, -up, center.state, ` font-size="${size(center.state)}"${tone}`)}
+          ${text('sub', 28 - up, center.sub)}
+          ${totals(62 - up, 17)}`;
+    }
 
     return `
       <svg class="spiral-chart" viewBox="0 0 470 470" preserveAspectRatio="xMidYMid meet">
@@ -1415,7 +1419,7 @@ class PowerOffTimelineCard extends HTMLElement {
           ${battery ? this.renderBatteryMark(battery.until) : ''}
           ${charge ? this.renderChargeMark(charge.done) : ''}
           ${selectedTab === 'today' && !loading ? this.renderNowMark(now) : ''}
-          <text class="spiral-center-text center-date" x="0" y="-34">${this.escape(dateStr)}</text>
+          <text class="spiral-center-text center-date" x="0" y="${dateY}">${this.escape(dateStr)}</text>
           ${state}
         </g>
       </svg>
