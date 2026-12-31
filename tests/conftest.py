@@ -16,6 +16,14 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 
 
 @pytest.fixture(autouse=True)
+def card_goes_to_tmp(tmp_path, monkeypatch):
+    """Setting up the integration copies the card to config/www: not into the shared test config."""
+    from custom_components.poltava_poweroff import card_files
+
+    monkeypatch.setattr(card_files, "_www_dir", lambda _hass: tmp_path / "www")
+
+
+@pytest.fixture(autouse=True)
 def poe_offline(request):
     """No network in tests: poe.pl.ua "fails", so the existing tests exercise the energy-ua fallback.
 

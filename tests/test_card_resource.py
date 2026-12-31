@@ -1,12 +1,16 @@
-"""The card must not be served under /local/: HA answers 404s there with a 31-day Cache-Control."""
+"""The dashboard resource of the card points to one URL, whatever it was before."""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
+
+import pytest
 
 from custom_components.poltava_poweroff import CARD_URL_BASE, _async_register_card_resource
+from custom_components.poltava_poweroff.card_files import LOCAL_URL
 
-NEW_URL = f"{CARD_URL_BASE}/poweroff-timeline-card.js?v=0.7.2"
+NEW_URL = f"{LOCAL_URL}/poweroff-timeline-card.js?v=0.7.2"
 
 
 class FakeResources:
@@ -26,17 +30,14 @@ class FakeResources:
 
 
 async def _register(resources: FakeResources) -> list[str]:
-    hass = SimpleNamespace(data={"lovelace": SimpleNamespace(resources=resources)})
+    hass: Any = SimpleNamespace(data={"lovelace": SimpleNamespace(resources=resources)})
     await _async_register_card_resource(hass, NEW_URL)
     return [item["url"] for item in resources.items]
 
 
-def test_card_is_not_served_under_local() -> None:
-    assert not CARD_URL_BASE.startswith("/local/")
-
-
-async def test_old_local_resource_is_moved_not_duplicated() -> None:
-    resources = FakeResources("/other.js", "/local/poltava_poweroff/poweroff-timeline-card.js?v=0.7.1-1")
+@pytest.mark.parametrize("base", [CARD_URL_BASE, LOCAL_URL])
+async def test_old_resource_is_moved_not_duplicated(base) -> None:
+    resources = FakeResources("/other.js", f"{base}/poweroff-timeline-card.js?v=0.7.1-1")
     assert await _register(resources) == ["/other.js", NEW_URL]
 
 
