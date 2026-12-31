@@ -217,14 +217,12 @@ describe('PowerOffTimelineCard', () => {
       expect(card.content).toBeDefined();
     });
 
-    it('should render header with title', () => {
+    it('names the shown day on the day switch', () => {
       // After today's last outage the card switches to tomorrow by itself; pin today here
       card._userPickedTab = true;
       card.selectedTab = 'today';
       card.updateTimeline();
-      expect(card.headerText).toBeDefined();
-      expect(card.headerText.textContent).toBe('Сьогодні');
-      expect(card.headerText.title).toBe('Відключення сьогодні');
+      expect(card.headerContainer.querySelector('.day-switcher-button.active').textContent).toBe('Сьогодні');
     });
 
     it('should render day switcher buttons', () => {
@@ -245,16 +243,15 @@ describe('PowerOffTimelineCard', () => {
       expect(legend.length).toBeGreaterThan(0);
 
       const legendTexts = Array.from(legend).map(item => item.textContent);
-      expect(legendTexts.some(text => text.includes('Відключення'))).toBe(true);
-      expect(legendTexts.some(text => text.includes('Світло є'))).toBe(true);
+      expect(legendTexts.some(text => text.includes('без світла'))).toBe(true);
+      expect(legendTexts.some(text => text.includes('зі світлом'))).toBe(true);
     });
 
-    it('should render next outage as one compact line', () => {
-      const line = card.content.querySelector('.next-line');
-      expect(line).not.toBeNull();
-      // next_off = +1 h, next_on = +2 h -> "Наступне відключення: HH:MM – HH:MM"
-      expect(line.textContent).toMatch(/Наступне відключення: (завтра )?\d{2}:\d{2} – (завтра )?\d{2}:\d{2}/);
-      expect(card.content.textContent).not.toContain('Наступне увімкнення');
+    it('says in the centre until when the power is on', () => {
+      // next_off = +1 h, next_on = +2 h
+      expect(card.content.querySelector('.center-state').textContent).toBe('Світло є');
+      expect(card.content.querySelector('.center-until').textContent).toMatch(/^до (завтра )?\d{2}:\d{2}$/);
+      expect(card.content.querySelector('.next-line')).toBeNull();
     });
 
     it('says when power returns if it is off now', () => {
@@ -262,13 +259,15 @@ describe('PowerOffTimelineCard', () => {
       attrs.next_on = new Date(Date.now() + 1800000).toISOString();
       attrs.next_off = new Date(Date.now() + 7200000).toISOString();
       card.hass = { states: { 'sensor.power_state': { ...mockHass.states['sensor.power_state'], attributes: { ...attrs } } } };
-      expect(card.content.querySelector('.next-line').textContent).toMatch(/Світло з'явиться о (завтра )?\d{2}:\d{2}/);
+      expect(card.content.querySelector('.center-state').textContent).toBe('Світла немає');
+      expect(card.content.querySelector('.center-until').textContent).toMatch(/^до (завтра )?\d{2}:\d{2}$/);
+      expect(card.content.querySelector('.center-left').textContent).toBe('ще 30 хв');
     });
 
     it('says there are no upcoming outages', () => {
       const attrs = { ...mockHass.states['sensor.power_state'].attributes, next_on: null, next_off: null };
       card.hass = { states: { 'sensor.power_state': { ...mockHass.states['sensor.power_state'], attributes: attrs } } };
-      expect(card.content.querySelector('.next-line').textContent).toBe('Найближчих відключень немає');
+      expect(card.content.querySelector('.center-until').textContent).toBe('відключень немає');
     });
   });
 
@@ -356,11 +355,12 @@ describe('PowerOffTimelineCard', () => {
       expect(card.todayButton.classList.contains('active')).toBe(true);
     });
 
-    it('should update header text when switching tabs', () => {
-      expect(card.headerText.textContent).toBe('Сьогодні');
+    it('should mark the picked day on the switch', () => {
+      expect(card.todayButton.classList.contains('active')).toBe(true);
 
       card.tomorrowButton.click();
-      expect(card.headerText.textContent).toBe('Завтра');
+      expect(card.tomorrowButton.classList.contains('active')).toBe(true);
+      expect(card.todayButton.classList.contains('active')).toBe(false);
     });
 
     it('should update spiral chart when switching tabs', () => {
@@ -407,7 +407,7 @@ describe('PowerOffTimelineCard', () => {
 
     it('should render queue number in center', () => {
       const centerText = card.content.textContent;
-      expect(centerText).toContain('1.1 черга');
+      expect(centerText).toContain('черга 1.1');
     });
 
     it('should render date in center', () => {
@@ -416,10 +416,10 @@ describe('PowerOffTimelineCard', () => {
       expect(centerText).toMatch(/\d{2}\.\d{2}/);
     });
 
-    it('should render statistics in center', () => {
-      const centerText = card.content.textContent;
-      expect(centerText).toMatch(/- \d+/); // Off count
-      expect(centerText).toMatch(/\+ \d+/); // On count
+    it('should count the hours of the day in the legend', () => {
+      const legend = card.content.querySelector('.legend').textContent.replace(/\s+/g, ' ');
+      expect(legend).toContain('6,5 год без світла'); // 06:30–09:00, 12:30–15:00, 18:30–20:00
+      expect(legend).toContain('17,5 год зі світлом');
     });
 
     it('should apply correct colors to segments', () => {
@@ -634,7 +634,7 @@ describe('PowerOffTimelineCard', () => {
       card.selectedTab = 'tomorrow';
       card._userPickedTab = true; // otherwise auto tab selection switches back to today (it has future outages)
       card.updateTimeline();
-      expect(card.headerText.textContent).toBe('Завтра');
+      expect(card.tomorrowButton.classList.contains('active')).toBe(true);
 
       const htmlContent = createHtmlForScreenshot(card);
       const screenshot = await render.screenshot(htmlContent);
@@ -925,7 +925,7 @@ describe('PowerOffTimelineCard', () => {
 
     it('uses queue attribute from the integration', () => {
       card.hass = withAttrs({ queue: '4.1', group: undefined });
-      expect(card.content.textContent).toContain('4.1 черга');
+      expect(card.content.textContent).toContain('черга 4.1');
     });
 
     it('keeps manual tab choice after hass updates', () => {
@@ -1127,6 +1127,169 @@ describe('PowerOffTimelineCard', () => {
     });
   });
 
+  describe('Layout: the state in the centre, intervals under the ring', () => {
+    let RealDate;
+    let now;
+    const day = [{ start: 0, end: 4 }, { start: 7, end: 9 }, { start: 13, end: 15 }, { start: 19, end: 21.5 }];
+    const text = (selector) => {
+      const el = card.content.querySelector(selector);
+      return el ? el.textContent.replace(/\s+/g, ' ').trim() : null;
+    };
+    const show = (extra = {}, config = {}) => {
+      const base = mockHass.states['sensor.power_state'];
+      const at = (h, m = 0) => new RealDate(2026, 11, 31, h, m).toISOString();
+      const attributes = {
+        ...base.attributes,
+        poweroff_periods_today: day,
+        poweroff_periods_tomorrow: [],
+        today_known: true,
+        tomorrow_known: false,
+        next_off: at(13),
+        next_on: at(15),
+        ...extra,
+      };
+      card.setConfig({ entity: 'sensor.power_state', ...config });
+      card.hass = { states: { 'sensor.power_state': { ...base, attributes } } };
+    };
+    const clock = (h, m = 0) => { now = new RealDate(2026, 11, 31, h, m).getTime(); };
+
+    beforeEach(() => {
+      RealDate = dom.window.Date;
+      clock(11, 20);
+      dom.window.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [now])); }
+
+        static now() { return now; }
+      };
+    });
+    afterEach(() => { dom.window.Date = RealDate; });
+
+    it('says in the centre that the power is on, until when and how long is left', () => {
+      show();
+      expect(text('.center-date')).toBe('чт, 31.12 · черга 1.1'); // no queue chip here to name it
+      expect(text('.center-state')).toBe('Світло є');
+      expect(card.content.querySelector('.center-state').classList.contains('on')).toBe(true);
+      expect(text('.center-until')).toBe('до 13:00');
+      expect(text('.center-left')).toBe('ще 1 год 40 хв');
+    });
+
+    it('says in the centre that the power is off and when it returns', () => {
+      clock(13, 30);
+      show({ next_off: new RealDate(2026, 11, 31, 19).toISOString() });
+      expect(text('.center-state')).toBe('Світла немає');
+      expect(card.content.querySelector('.center-state').classList.contains('off')).toBe(true);
+      expect(text('.center-until')).toBe('до 15:00');
+      expect(text('.center-left')).toBe('ще 1 год 30 хв');
+    });
+
+    it('says that there are no outages ahead', () => {
+      show({ poweroff_periods_today: [], next_off: null, next_on: null });
+      expect(text('.center-state')).toBe('Світло є');
+      expect(text('.center-until')).toBe('відключень немає');
+      expect(text('.center-left')).toBeNull();
+      expect(card.content.querySelector('.intervals')).toBeNull();
+    });
+
+    it('does not repeat the centre in a line under the ring', () => {
+      show();
+      expect(card.content.querySelector('.next-line')).toBeNull();
+    });
+
+    it('sums up tomorrow in the centre', () => {
+      show({ poweroff_periods_tomorrow: [{ start: 1, end: 3 }, { start: 15, end: 19.5 }], tomorrow_known: true });
+      card.tomorrowButton.click();
+      expect(text('.center-date')).toBe('пт, 01.01 · черга 1.1');
+      expect(text('.center-state')).toBe('6,5 год');
+      expect(text('.center-until')).toBe('без світла');
+      expect(text('.center-left')).toBeNull();
+    });
+
+    it('says that tomorrow is not published yet', () => {
+      show();
+      card.tomorrowButton.click();
+      expect(text('.center-state')).toBe('Ще немає');
+      expect(text('.center-until')).toBe('графіка');
+      expect(card.content.querySelector('.intervals')).toBeNull();
+    });
+
+    it('lists the outages of the day: the past ones crossed out, the next one marked', () => {
+      show();
+      const items = [...card.content.querySelectorAll('.interval')];
+      expect(items.map((el) => el.textContent)).toEqual(['00:00–04:00', '07:00–09:00', '13:00–15:00', '19:00–21:30']);
+      expect(items.map((el) => el.className.replace('interval', '').trim())).toEqual(['past', 'past', 'next', '']);
+    });
+
+    it('marks the outage that is going on now', () => {
+      clock(13, 30);
+      show();
+      const items = [...card.content.querySelectorAll('.interval')];
+      expect(items.map((el) => el.className.replace('interval', '').trim())).toEqual(['past', 'past', 'next now', '']);
+    });
+
+    it('writes an outage to the end of the day as 24:00 and marks nothing on the tomorrow tab', () => {
+      show({ poweroff_periods_tomorrow: [{ start: 22, end: 0 }], tomorrow_known: true });
+      card.tomorrowButton.click();
+      const items = [...card.content.querySelectorAll('.interval')];
+      expect(items.map((el) => el.textContent)).toEqual(['22:00–24:00']);
+      expect(items[0].className).toBe('interval');
+    });
+
+    it('gives the hours of the day as the legend', () => {
+      show();
+      const items = [...card.content.querySelectorAll('.legend-item')].map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+      expect(items).toEqual(['10,5 год без світла', '13,5 год зі світлом']);
+    });
+
+    it('draws a hand at the current time, on the today tab only', () => {
+      show({ poweroff_periods_tomorrow: [{ start: 1, end: 3 }], tomorrow_known: true });
+      const line = card.content.querySelector('.now-mark line');
+      // 11:20 is 340° of the first turn: up and slightly to the left
+      const angle = (Math.atan2(Number(line.getAttribute('x2')), -Number(line.getAttribute('y2'))) * 180) / Math.PI;
+      expect(angle).toBeCloseTo(-20, 5);
+      card.tomorrowButton.click();
+      expect(card.content.querySelector('.now-mark')).toBeNull();
+    });
+
+    it('names the days on the switch and dims tomorrow until it is published', () => {
+      show();
+      expect(card.todayButton.textContent).toBe('Сьогодні');
+      expect(card.tomorrowButton.textContent).toBe('Завтра');
+      expect(card.tomorrowButton.classList.contains('empty')).toBe(true);
+      expect(card.tomorrowButton.title).toBe('Графіка на завтра ще немає');
+      expect(card.headerContainer.querySelector('.pot-title')).toBeNull();
+      show({ poweroff_periods_tomorrow: [{ start: 1, end: 3 }], tomorrow_known: true });
+      expect(card.tomorrowButton.classList.contains('empty')).toBe(false);
+      expect(card.tomorrowButton.title).toBe('Завтра');
+    });
+
+    describe('Palette for colour blindness', () => {
+      const fills = () => [...card.content.querySelectorAll('path.spiral-segment')].map((el) => el.getAttribute('style'));
+
+      it('paints outages orange and power blue', () => {
+        show({}, { palette: 'colorblind' });
+        expect(fills()[0]).toContain('#f0a53a'); // 00:00, outage
+        expect(fills()[10]).toContain('#6cc4f5'); // 05:00, power
+        expect(fills().join()).not.toMatch(/255 182 193|144 238 144/);
+        const dots = [...card.content.querySelectorAll('.legend-dot')].map((el) => el.getAttribute('style'));
+        expect(dots[0]).toContain('#f0a53a');
+        expect(dots[1]).toContain('#6cc4f5');
+      });
+
+      it('keeps pink and green by default and for an unknown name', () => {
+        show();
+        expect(fills()[0]).toContain('255 182 193');
+        show({}, { palette: 'rainbow' });
+        expect(fills()[0]).toContain('255 182 193');
+        expect(fills()[10]).toContain('144 238 144');
+      });
+
+      it('colours the state in the centre like the ring', () => {
+        show({}, { palette: 'colorblind' });
+        expect(card.content.querySelector('.center-state').getAttribute('style')).toContain('#6cc4f5');
+      });
+    });
+  });
+
   describe('Queue switcher (select entity)', () => {
     let calls;
     let wsCalls;
@@ -1205,7 +1368,8 @@ describe('PowerOffTimelineCard', () => {
       await flush();
       const fills = Array.from(card.content.querySelectorAll('path.spiral-segment')).map((p) => p.getAttribute('style'));
       expect(fills[2]).toContain('255 182 193'); // 01:00: outage of queue 2.1, not of the sensor
-      expect(card.content.textContent).toContain('2.1 черга');
+      expect(card.queueChip.textContent).toContain('2.1');
+      expect(card.content.querySelector('.center-date').textContent).not.toContain('черга'); // the chip names it
       expect(card.content.textContent).toContain('Перегляд черги 2.1 · ваша — 4.1');
     });
 
@@ -1759,11 +1923,11 @@ describe('PowerOffTimelineCard', () => {
     const full = (state) => ({ state, attributes: { label: 'Time to full' } });
     const charging = () => card.setConfig({ entity: 'sensor.power_state', charge_entity: 'sensor.charge_time' });
 
-    it('keeps the plain next-outage line when there is no battery or charge option', () => {
+    it('shows no chips when there is no battery or charge option: the centre says it all', () => {
       card.setConfig({ entity: 'sensor.power_state' });
       card.hass = makeHass({});
       expect(card.content.querySelector('.status-chips')).toBeNull();
-      expect(card.content.querySelector('.next-line')).not.toBeNull();
+      expect(card.content.querySelector('.center-state').textContent).toBe('Світло є');
     });
 
     it('replaces the next-outage line with chips and keeps only the two ring items in the legend', () => {
@@ -1892,7 +2056,7 @@ describe('PowerOffTimelineCard', () => {
     it('does not show a return time that has already passed while the power is on', () => {
       config();
       card.hass = makeHass({ grid: 'on', nextOff: 3, nextOn: -0.02 });
-      expect(text('.next-line')).toContain('Наступне відключення');
+      expect(text('.center-state')).toBe('Світло є');
     });
 
     it('treats the power as back for the charge chip', () => {
@@ -1907,7 +2071,7 @@ describe('PowerOffTimelineCard', () => {
     it.each(['unavailable', 'unknown', undefined])('follows the schedule when the sensor is %s', (grid) => {
       config();
       card.hass = makeHass({ grid, since: ago(45).since });
-      expect(text('.next-line')).toContain('Наступне відключення');
+      expect(text('.center-state')).toBe('Світло є');
       expect(painted()).toHaveLength(0);
     });
 
@@ -1915,7 +2079,7 @@ describe('PowerOffTimelineCard', () => {
       config();
       const hass = makeHass({ grid: 'on' });
       card.hass = hass;
-      expect(text('.next-line')).toContain('Наступне відключення');
+      expect(text('.center-state')).toBe('Світло є');
       const grid = { state: 'off', last_changed: new Date().toISOString(), attributes: {} };
       card.hass = { states: { ...hass.states, 'binary_sensor.grid': grid } };
       expect(text('.next-line')).toContain('Світла немає');
@@ -1931,7 +2095,7 @@ describe('PowerOffTimelineCard', () => {
       };
       viewOther('2.1', { next_off: new Date(Date.now() + 3600000).toISOString() });
       card.hass = hass;
-      expect(text('.next-line')).toContain('Наступне відключення');
+      expect(text('.center-state')).toBe('Світло є');
       expect(painted()).toHaveLength(0);
     });
 
@@ -2007,7 +2171,7 @@ describe('PowerOffTimelineCard', () => {
         await show([row('on', at(0)), row('off', at(9, 10)), row('on', at(9, 40))], 'on', at(9, 40));
         expect(paintedMinutes()).toBe(30);
         expect(paintedColors()).toEqual([PINK]);
-        expect(text('.next-line')).toContain('Наступне відключення');
+        expect(text('.center-state')).toBe('Світло є');
       });
 
       it('shows earlier outages together with the current one', async () => {
@@ -2194,7 +2358,7 @@ describe('PowerOffTimelineCard', () => {
       config();
       card.hass = makeHass({ emergency: accident({ emergency_scheduled: true }) });
       expect(text('.legend-emergency')).toBe('Довше за графік');
-      expect(text('.next-line')).not.toContain('Аварія');
+      expect(card.content.textContent).not.toContain('Аварія');
     });
 
     it('draws the hatch above the segments and below the hour labels and the battery mark', () => {
@@ -2230,7 +2394,7 @@ describe('PowerOffTimelineCard', () => {
       expect(hatch()).toHaveLength(0);
       expect(card.content.querySelector('pattern')).toBeNull();
       expect(card.content.querySelector('.legend-emergency')).toBeNull();
-      expect(text('.next-line')).not.toContain('Аварія');
+      expect(card.content.textContent).not.toContain('Аварія');
     });
 
     it('shows nothing while another queue is viewed', () => {
@@ -2239,7 +2403,7 @@ describe('PowerOffTimelineCard', () => {
       card.hass = makeHass({ extra: viewSelect('1.1') });
       expect(hatch()).toHaveLength(0);
       expect(card.content.querySelector('.legend-emergency')).toBeNull();
-      expect(text('.next-line')).not.toContain('Аварія');
+      expect(card.content.textContent).not.toContain('Аварія');
     });
 
     it('reads the accident from the home sensor when the queue switcher shows the home queue', () => {
@@ -2461,7 +2625,9 @@ describe('PowerOffTimelineCard', () => {
         config();
         const attrs = { poweroff_periods_today: [{ start: 18, end: 20 }], next_on: iso(20), switching_until: iso(20, 30) };
         card.hass = makeHass({ emergency: {}, attrs });
-        expect(text('.next-line')).toBe("Світло з'явиться о 20:00");
+        expect(text('.center-state')).toBe('Світла немає');
+        expect(text('.center-until')).toBe('до 20:00');
+        expect(card.content.querySelector('.next-line')).toBeNull();
       });
 
       it('returns to "За графіком світло є" once the switching time is over', () => {
@@ -2473,7 +2639,7 @@ describe('PowerOffTimelineCard', () => {
       it('says nothing about switching when the power is back', () => {
         config();
         card.hass = makeHass({ grid: 'on', since: at(19, 20), emergency: {}, attrs: switching });
-        expect(text('.next-line')).toContain('Наступне відключення');
+        expect(text('.center-state')).toBe('Світло є');
       });
 
       it('leaves an accident that is already known on the card', () => {
@@ -2522,7 +2688,7 @@ describe('PowerOffTimelineCard', () => {
       const form = Card().getConfigForm();
       expect(form.schema.map((f) => f.name)).toEqual([
         'entity', 'show_queue_switcher', 'queue_entity', 'battery_entity',
-        'charge_entity', 'charge_soc_entity', 'charge_target', 'power_entity', 'auto_tomorrow',
+        'charge_entity', 'charge_soc_entity', 'charge_target', 'power_entity', 'auto_tomorrow', 'palette',
       ]);
       expect(form.schema[0].required).toBe(true);
       expect(form.schema[0].selector.entity.filter).toEqual({ integration: 'poltava_poweroff', domain: 'sensor' });

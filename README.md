@@ -226,6 +226,7 @@ entity: sensor.power_state          # required
 # charge_entity: sensor.battery_time_to_full  # optional: time to full charge, see below
 # power_entity: binary_sensor.grid_power     # optional: is there power right now, see below
 # auto_tomorrow: false                        # optional: don't switch to tomorrow when today's outages are over
+# palette: colorblind                         # optional: orange outages and blue power instead of pink and green
 ```
 
 The old `queue_entity: false` still hides the switcher, but the visual editor asks to replace it with `show_queue_switcher: false`.

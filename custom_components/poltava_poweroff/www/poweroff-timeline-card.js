@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.6.2';
+const CARD_VERSION = '1.7.0';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -35,10 +35,19 @@ function loadCardFonts() {
 // Spiral geometry: shared by the segments and the battery mark (also while it animates).
 const SPIRAL = { ARC_WIDTH: 45, INITIAL_RADIUS: 35, RADIUS_STEP: 2.3 };
 // The accident hatch: pink like an outage, with darker red diagonal stripes.
-const HATCH = { BASE: 'rgb(255 182 193)', STRIPE: '#c62f45', WIDTH: 4, PERIOD: 9 };
-// The power the sensor saw on through a scheduled outage: a shade of green apart from the planned power,
-// so the outage that did not happen stays visible. Still told apart from green when dimmed in the past.
-const KEPT_ON_COLOR = 'rgb(64 224 208)';
+const HATCH = { WIDTH: 4, PERIOD: 9 };
+// Colours of the ring and of what explains it. `colorblind` tells an outage from power by more than red and green:
+// orange and blue stay apart with any common colour blindness.
+const PALETTES = {
+  default: {
+    off: 'rgb(255 182 193)', on: 'rgb(144 238 144)', keptOn: 'rgb(64 224 208)', stripe: '#c62f45',
+    battery: '#e53935', charge: '#1e88e5',
+  },
+  colorblind: {
+    off: '#f0a53a', on: '#6cc4f5', keptOn: '#f0e442', stripe: '#6b3500',
+    battery: '#d81b60', charge: '#1a3a8f',
+  },
+};
 // Makes the pattern id unique per card: there is no shadow root, so all cards share one id space.
 let hatchPatterns = 0;
 // How long the battery mark glides to its new spot when the forecast changes.
@@ -74,50 +83,39 @@ const CARD_STYLES = `
     min-width: 0;
   }
 
-  .pot-title {
-    font-size: 16px;
-    font-weight: 500;
-    color: var(--primary-text-color);
-    flex-shrink: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .pot-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
   .day-switcher {
     display: flex;
     align-items: center;
-    gap: 4px;
-    background: var(--card-background-color, #1e1e1e);
-    border-radius: 12px;
-    padding: 2px;
-    flex-shrink: 0;
+    gap: 2px;
+    background: var(--secondary-background-color, #262626);
+    border-radius: 10px;
+    padding: 3px;
+    min-width: 0;
   }
 
   .day-switcher-button {
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    border-radius: 10px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 8px;
     cursor: pointer;
     transition: all 0.2s ease;
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
     color: var(--secondary-text-color, #b5b5b5);
     background: transparent;
     border: none;
-    padding: 0;
     margin: 0;
   }
 
+  .day-switcher-button.empty:not(.active) { opacity: 0.55; }
   .day-switcher-button.active { background: var(--primary-color, #03a9f4); color: #fff; }
   .day-switcher-button:hover:not(.active) {
     background: var(--divider-color, rgba(255, 255, 255, 0.1));
     color: var(--primary-text-color);
   }
-  .day-switcher-button ha-icon { --mdc-icon-size: 22px; display: block; }
 
   .queue-chip {
     display: flex;
@@ -181,17 +179,21 @@ const CARD_STYLES = `
   .spiral-hour-label { font-size: 24px; font-weight: 900; fill: #0f3547; text-anchor: middle; dominant-baseline: middle; }
   .spiral-chart text { font-family: ${FONT_STACK}; }
   .spiral-center-text { fill: #b1b1b1; text-anchor: middle; }
-  .center-queue { font-size: 36px; font-weight: 700; fill: #aab1b6; }
-  .center-date { font-size: 18px; font-weight: 600; }
-  .center-stats { font-size: 22px; font-weight: 700; }
-  .center-stats tspan:first-child { fill: #cf6f6f; }
-  .center-stats tspan:last-child { fill: #65a46f; }
+  .center-date { font-size: 15px; font-weight: 600; fill: #8f8f8f; }
+  .center-state { font-weight: 800; fill: #aab1b6; }
+  .center-until { font-size: 19px; font-weight: 700; fill: #e6e6e6; }
+  .center-left { font-size: 14px; font-weight: 500; fill: #9b9b9b; }
   .center-loading { font-size: 18px; font-weight: 500; }
 
-  .legend { display: grid; grid-template-columns: repeat(2, max-content); gap: 6px 24px; justify-content: center; font-size: 14px; color: var(--secondary-text-color, #b5b5b5); }
-  .legend-item { display: flex; align-items: center; gap: 6px; }
-  .legend-item:last-child:nth-child(odd) { grid-column: 1 / -1; justify-self: center; } /* the third one, alone in its row */
-  .legend-dot { width: 18px; height: 18px; border-radius: 4px; }
+  /* Wraps on a narrow card: the items with hours are long */
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: center; font-size: 13.5px; color: var(--secondary-text-color, #b5b5b5); }
+  .legend-item { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .legend-dot { width: 14px; height: 14px; border-radius: 4px; }
+  .legend-item b { font-weight: 600; color: var(--primary-text-color); }
+  .intervals { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  .interval { padding: 4px 7px; border-radius: 8px; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--primary-text-color); background: var(--secondary-background-color, rgba(127, 127, 127, 0.14)); }
+  .interval.past { opacity: 0.45; text-decoration: line-through; }
+  .interval.next { outline: 2px solid var(--pot-off); }
   .next-line { font-size: 14px; color: var(--secondary-text-color, #b5b5b5); }
   .next-line b { font-weight: 600; color: var(--primary-text-color); white-space: nowrap; }
   .status-chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; width: 100%; }
@@ -343,6 +345,7 @@ const EDITOR_LABELS = {
   charge_target: 'Заряджати до, %',
   power_entity: 'Наявність світла',
   auto_tomorrow: 'Автоматично перемикати на «Завтра»',
+  palette: 'Палітра',
 };
 const EDITOR_HELPERS = {
   entity: 'Сенсор стану світла з інтеграції Poltava Power Offline (зазвичай sensor.power_state).',
@@ -364,6 +367,7 @@ const EDITOR_HELPERS = {
     'Необов\'язково. Датчик, який бачить, чи є світло насправді (увімкнено — є). '
     + 'Коли він розходиться з графіком, картка покаже те, що є зараз.',
   auto_tomorrow: 'Коли сьогоднішні відключення минули, показувати графік на завтра.',
+  palette: '«Для дальтонізму»: відключення оранжеве, світло блакитне, замість рожевого й зеленого.',
 };
 
 /**
@@ -419,6 +423,16 @@ class PowerOffTimelineCard extends HTMLElement {
         { name: 'charge_target', selector: { entity: { filter: { domain: ['input_number', 'number', 'sensor'] } } } },
         { name: 'power_entity', selector: { entity: { filter: { domain: 'binary_sensor' } } } },
         { name: 'auto_tomorrow', default: true, selector: { boolean: {} } },
+        {
+          name: 'palette',
+          default: 'default',
+          selector: {
+            select: {
+              mode: 'dropdown',
+              options: [{ value: 'default', label: 'Звичайна' }, { value: 'colorblind', label: 'Для дальтонізму' }],
+            },
+          },
+        },
       ],
       computeLabel: (schema) => EDITOR_LABELS[schema.name],
       computeHelper: (schema) => EDITOR_HELPERS[schema.name],
@@ -562,9 +576,14 @@ class PowerOffTimelineCard extends HTMLElement {
     this.headerContainer = document.createElement('div');
     this.headerContainer.className = 'pot-header';
 
-    this.headerText = document.createElement('span');
-    this.headerText.className = 'pot-title';
-    this.headerContainer.appendChild(this.headerText);
+    // The day switch names the shown day, so the header needs no title
+    this.daySwitcher = document.createElement('div');
+    this.daySwitcher.className = 'day-switcher';
+    this.todayButton = this.makeDayButton('today', 'Сьогодні');
+    this.tomorrowButton = this.makeDayButton('tomorrow', 'Завтра');
+    this.daySwitcher.appendChild(this.todayButton);
+    this.daySwitcher.appendChild(this.tomorrowButton);
+    this.headerContainer.appendChild(this.daySwitcher);
 
     const actions = document.createElement('div');
     actions.className = 'pot-actions';
@@ -583,13 +602,6 @@ class PowerOffTimelineCard extends HTMLElement {
     });
     actions.appendChild(this.queueChip);
 
-    this.daySwitcher = document.createElement('div');
-    this.daySwitcher.className = 'day-switcher';
-    this.todayButton = this.makeDayButton('today', 'Сьогодні', 'mdi:calendar-today');
-    this.tomorrowButton = this.makeDayButton('tomorrow', 'Завтра', 'mdi:calendar-arrow-right');
-    this.daySwitcher.appendChild(this.todayButton);
-    this.daySwitcher.appendChild(this.tomorrowButton);
-    actions.appendChild(this.daySwitcher);
     this.headerContainer.appendChild(actions);
 
     // Queue picker menu
@@ -630,16 +642,13 @@ class PowerOffTimelineCard extends HTMLElement {
     this.card.appendChild(this.content);
   }
 
-  makeDayButton(tab, title, icon) {
+  makeDayButton(tab, title) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'day-switcher-button';
     button.setAttribute('data-tab', tab);
-    button.setAttribute('title', title);
-    button.setAttribute('aria-label', title);
-    const iconEl = document.createElement('ha-icon');
-    iconEl.setAttribute('icon', icon);
-    button.appendChild(iconEl);
+    button.title = title;
+    button.textContent = title;
     button.addEventListener('click', () => {
       this._userPickedTab = true;
       if (this.selectedTab !== tab) {
@@ -834,8 +843,9 @@ class PowerOffTimelineCard extends HTMLElement {
 
     // Short title: on a narrow card it shares the row with the queue chip and day switcher
     const isTodayTab = this.selectedTab === 'today';
-    this.headerText.textContent = isTodayTab ? 'Сьогодні' : 'Завтра';
-    this.headerText.title = isTodayTab ? 'Відключення сьогодні' : 'Відключення завтра';
+    const tomorrowEmpty = !loading && attrs.tomorrow_known === false;
+    this.tomorrowButton.classList.toggle('empty', tomorrowEmpty);
+    this.tomorrowButton.title = tomorrowEmpty ? 'Графіка на завтра ще немає' : 'Завтра';
     this.todayButton.classList.toggle('active', this.selectedTab === 'today');
     this.tomorrowButton.classList.toggle('active', this.selectedTab === 'tomorrow');
 
@@ -875,21 +885,17 @@ class PowerOffTimelineCard extends HTMLElement {
     const chargeMark = charge && charge.done.toDateString() === displayDate.toDateString() ? charge : null;
 
     const viewEntity = { ...entity, attributes: { ...attrs, queue: shownQueue } };
+    const dayKnown = !loading && attrs[isTodayTab ? 'today_known' : 'tomorrow_known'] !== false;
+    const center = loading ? null : this.centerState(this.selectedTab, attrs, pattern, nextOff, nextOn, grid, emergency);
     this.content.innerHTML = `
       <div class="spiral-wrapper">
         ${this.renderViewBanner(queueObj, shownQueue)}
         ${loading ? '' : this.renderStaleBanner(entity)}
-        ${this.renderSpiral(pattern, currentIndex, displayDate, viewEntity, this.selectedTab, loading, batteryMark, chargeMark, powerRuns, emergency)}
+        ${this.renderSpiral(pattern, currentIndex, displayDate, viewEntity, this.selectedTab, loading, batteryMark, chargeMark, powerRuns, emergency, center)}
         ${loading ? '' : this.renderNoDataNote(entity)}
+        ${this.renderIntervals(periods, this.selectedTab, now, loading)}
         <div class="legend">
-          <div class="legend-item">
-            <span class="legend-dot" style="background:rgb(255 182 193);"></span>
-            <span>Відключення</span>
-          </div>
-          <div class="legend-item">
-            <span class="legend-dot" style="background:rgb(144 238 144);"></span>
-            <span>Світло є</span>
-          </div>
+          ${this.renderLegend(pattern, dayKnown)}
           ${keptOn ? this.renderKeptOnLegend() : ''}
           ${emergency ? this.renderEmergencyLegend(emergency) : ''}
         </div>
@@ -901,6 +907,85 @@ class PowerOffTimelineCard extends HTMLElement {
     `;
     this.updateTone();
     this.animateBatteryMark();
+  }
+
+  palette() {
+    return PALETTES[this.config.palette] || PALETTES.default;
+  }
+
+  /** Hours as people write them here: "10", "6,5". */
+  formatHours(hours) {
+    return String(hours).replace('.', ',');
+  }
+
+  /**
+   * What the centre of the ring says, as { state, tone, until, left }: the power now and until when on the
+   * today tab, the hours without power on the tomorrow tab. `tone` is `on`, `off` or `none`.
+   */
+  centerState(tab, attrs, pattern, nextOff, nextOn, grid, emergency) {
+    const plain = (state, tone = 'none', until = '') => ({ state, tone, until, left: '' });
+    if (tab !== 'today') {
+      const off = (pattern.match(/0/g) || []).length / 2;
+      if (attrs.tomorrow_known === false && !off) return plain('Ще немає', 'none', 'графіка');
+      return off ? plain(`${this.formatHours(off)} год`, 'off', 'без світла') : plain('Без відключень', 'on');
+    }
+    if (attrs.today_known === false && !grid && !emergency) return plain('Немає', 'none', 'графіка');
+    const { kind } = this.nextEvent(nextOff, nextOn, grid, emergency);
+    const date = (value) => {
+      const d = value ? new Date(value) : null;
+      return d && !Number.isNaN(d.getTime()) ? d : null;
+    };
+    const powered = kind === 'off' || kind === 'back';
+    let until = null;
+    if (kind === 'off') until = date(nextOff);
+    if (kind === 'on') until = date(nextOn);
+    if (kind === 'emergency') until = emergency.ret || null;
+    if (kind === 'switching') until = grid.switchingUntil;
+    const now = new Date();
+    let untilText = until ? `до ${this.formatWhen(until)}` : '';
+    if (!until && kind === 'off') untilText = 'відключень немає';
+    if (!until && !powered) untilText = 'час невідомий';
+    return {
+      state: powered ? 'Світло є' : 'Світла немає',
+      tone: powered ? 'on' : 'off',
+      until: untilText,
+      left: until && until > now ? `ще ${this.formatSpan(until - now)}` : '',
+    };
+  }
+
+  /** The outages of the shown day as text: the exact times are hard to read from the ring. */
+  renderIntervals(periods, tab, now, loading) {
+    if (loading || !periods.length) return '';
+    const nowHours = now.getHours() + now.getMinutes() / 60;
+    const clock = (hours) => `${String(Math.floor(hours)).padStart(2, '0')}:${String(Math.round((hours % 1) * 60)).padStart(2, '0')}`;
+    let nextFound = false;
+    const items = periods
+      .map((period) => {
+        const end = Number(period.end);
+        return { start: Number(period.start), end: end === 0 || end >= 24 ? 24 : end };
+      })
+      .sort((a, b) => a.start - b.start)
+      .map(({ start, end }) => {
+        const past = tab === 'today' && end <= nowHours;
+        const next = tab === 'today' && !past && !nextFound;
+        if (next) nextFound = true;
+        const classes = ['interval', past && 'past', next && 'next', next && start <= nowHours && 'now'].filter(Boolean);
+        return `<span class="${classes.join(' ')}">${clock(start)}–${clock(end)}</span>`;
+      });
+    return `<div class="intervals" style="--pot-off:${this.palette().off}">${items.join('')}</div>`;
+  }
+
+  /** The two colours of the ring, with the hours of each when the day is known. */
+  renderLegend(pattern, known) {
+    const { off, on } = this.palette();
+    const hours = (slot) => this.formatHours((pattern.match(new RegExp(slot, 'g')) || []).length / 2);
+    const item = (color, counted, name) => `
+          <div class="legend-item">
+            <span class="legend-dot" style="background:${color};"></span>
+            <span>${known ? counted : name}</span>
+          </div>`;
+    return item(off, `<b>${hours('0')} год</b> без світла`, 'Відключення')
+      + item(on, `<b>${hours('1')} год</b> зі світлом`, 'Світло є');
   }
 
   buildPattern(periods) {
@@ -1092,8 +1177,8 @@ class PowerOffTimelineCard extends HTMLElement {
     return `
       <g class="battery-mark" data-hours="${hours.toFixed(4)}">
         <line ${line} stroke="rgba(0,0,0,0.55)" stroke-width="8"></line>
-        <line ${line} stroke="#e53935" stroke-width="4"></line>
-        <circle cx="${g.x2}" cy="${g.y2}" r="5" fill="#e53935" stroke="rgba(0,0,0,0.55)" stroke-width="2"></circle>
+        <line ${line} stroke="${this.palette().battery}" stroke-width="4"></line>
+        <circle cx="${g.x2}" cy="${g.y2}" r="5" fill="${this.palette().battery}" stroke="rgba(0,0,0,0.55)" stroke-width="2"></circle>
       </g>
     `;
   }
@@ -1105,8 +1190,8 @@ class PowerOffTimelineCard extends HTMLElement {
     return `
       <g class="charge-mark">
         <line ${line} stroke="rgba(0,0,0,0.55)" stroke-width="8"></line>
-        <line ${line} stroke="#1e88e5" stroke-width="4"></line>
-        <circle cx="${g.x2}" cy="${g.y2}" r="5" fill="#1e88e5" stroke="rgba(0,0,0,0.55)" stroke-width="2"></circle>
+        <line ${line} stroke="${this.palette().charge}" stroke-width="4"></line>
+        <circle cx="${g.x2}" cy="${g.y2}" r="5" fill="${this.palette().charge}" stroke="rgba(0,0,0,0.55)" stroke-width="2"></circle>
       </g>
     `;
   }
@@ -1175,7 +1260,7 @@ class PowerOffTimelineCard extends HTMLElement {
     const poe = this.renderPoeTooltip(emergency);
     const chip = (kind, color, big, small, state = '') =>
       `<div class="chip chip-${kind}${state ? ` ${state}` : ''}"><i class="chip-bar" style="background:${color}"></i><div><b>${big}</b><small>${small}</small></div></div>`;
-    const powerColor = next.kind === 'on' || next.kind === 'back' ? 'rgb(144 238 144)' : 'rgb(255 182 193)';
+    const powerColor = next.kind === 'on' || next.kind === 'back' ? this.palette().on : this.palette().off;
     const chips = [poe
       ? `<button ${this.poeButtonAttributes()} class="chip chip-next poe-more"><i class="chip-bar" style="background:${powerColor}"></i><div><b>${next.value}</b><small>${next.label} ${POE_ICON}</small></div></button>`
       : chip('next', powerColor, next.value, next.label)];
@@ -1186,21 +1271,21 @@ class PowerOffTimelineCard extends HTMLElement {
           ? `запас ${this.formatSpan(charge.until - charge.done)}`
           : `не вистачає ${this.formatSpan(charge.done - charge.until)}`;
       const state = charge.ok === null ? '' : charge.ok ? 'ok' : 'short';
-      chips.push(chip('charge', '#1e88e5', `${Math.round(charge.target)}% о ${this.formatWhen(charge.done)}`, small, state));
+      chips.push(chip('charge', this.palette().charge, `${Math.round(charge.target)}% о ${this.formatWhen(charge.done)}`, small, state));
     }
     if (battery) {
       if (battery.hours >= 24 && battery.ok) {
-        chips.push(chip('battery', '#e53935', 'понад добу', 'заряду вистачить', 'ok'));
+        chips.push(chip('battery', this.palette().battery, 'понад добу', 'заряду вистачить', 'ok'));
       } else {
         const big = `сяде о ${this.formatWhen(battery.until)}`;
         if (battery.returnUnknown) {
-          chips.push(chip('battery', '#e53935', big, 'коли увімкнуть, невідомо'));
+          chips.push(chip('battery', this.palette().battery, big, 'коли увімкнуть, невідомо'));
         } else if (!battery.target) {
-          chips.push(chip('battery', '#e53935', big, 'заряду вистачить', 'ok'));
+          chips.push(chip('battery', this.palette().battery, big, 'заряду вистачить', 'ok'));
         } else if (battery.ok) {
-          chips.push(chip('battery', '#e53935', big, `запас ${this.formatSpan(battery.until - battery.target)}`, 'ok'));
+          chips.push(chip('battery', this.palette().battery, big, `запас ${this.formatSpan(battery.until - battery.target)}`, 'ok'));
         } else {
-          chips.push(chip('battery', '#e53935', big, `не вистачає ${this.formatSpan(battery.target - battery.until)}`, 'short'));
+          chips.push(chip('battery', this.palette().battery, big, `не вистачає ${this.formatSpan(battery.target - battery.until)}`, 'short'));
         }
       }
     }
@@ -1212,10 +1297,11 @@ class PowerOffTimelineCard extends HTMLElement {
     return `${this.isTomorrow(date) ? 'завтра ' : ''}${this.formatTime(date.toISOString())}`;
   }
 
-  renderSpiral(pattern, currentIndex, displayDate, entity, selectedTab, loading = false, battery = null, charge = null, powerRuns = [], emergency = null) {
+  renderSpiral(pattern, currentIndex, displayDate, entity, selectedTab, loading = false, battery = null, charge = null, powerRuns = [], emergency = null, center = null) {
+    const palette = this.palette();
     const SEGMENT_COLORS = {
-      0: 'rgb(255 182 193)', // pink: outage
-      1: 'rgb(144 238 144)', // light green: power on
+      0: palette.off, // pink: outage
+      1: palette.on, // light green: power on
       2: '#ffee5f', // yellow: transitions
     };
     const { ARC_WIDTH, INITIAL_RADIUS, RADIUS_STEP } = SPIRAL;
@@ -1254,7 +1340,7 @@ class PowerOffTimelineCard extends HTMLElement {
         const from = Math.max(cursor, run.from);
         const to = Math.min(end, run.to);
         if (to <= from || SEGMENT_COLORS[run.slot] === color) return;
-        const fill = run.slot === 1 && slot === 0 ? KEPT_ON_COLOR : SEGMENT_COLORS[run.slot];
+        const fill = run.slot === 1 && slot === 0 ? palette.keptOn : SEGMENT_COLORS[run.slot];
         if (from > cursor) parts.push([cursor, from, color]);
         parts.push([from, to, fill, true]);
         cursor = to;
@@ -1267,7 +1353,7 @@ class PowerOffTimelineCard extends HTMLElement {
           .map(([from, to, fill, isLive]) => path(arc(from, to, grow), fill, isLive ? `data-live="${to - from}"` : ''))
           .join('');
       }
-      const stroke = isCurrent ? `stroke="${SEGMENT_COLORS[slot] || 'rgb(144 238 144)'}" stroke-width="5"` : '';
+      const stroke = isCurrent ? `stroke="${SEGMENT_COLORS[slot] || palette.on}" stroke-width="5"` : '';
       return path(arc(start, end), color, stroke);
     }).join('');
 
@@ -1305,17 +1391,19 @@ class PowerOffTimelineCard extends HTMLElement {
     }).join('');
 
     const centerCircle = '<circle r="120" fill="rgba(22,22,22,0.8)"></circle>';
-    const queue = entity.attributes.queue || entity.attributes.group || '1.1';
-    const dateStr = displayDate.toLocaleDateString('uk', {weekday: 'short', day: '2-digit', month: '2-digit'});
+    // Without the queue chip in the header nothing else names the queue
+    const queue = this.queueChip && this.queueChip.hidden ? ` · черга ${entity.attributes.queue || entity.attributes.group || '1.1'}` : '';
+    const dateStr = displayDate.toLocaleDateString('uk', {weekday: 'short', day: '2-digit', month: '2-digit'}) + queue;
 
-    const offCount = (pattern.match(/0/g) || []).length / 2;
-    const onCount = (pattern.match(/1/g) || []).length / 2;
-    const stats = loading
-      ? '<text class="spiral-center-text center-loading" x="0" y="45">оновлюю…</text>'
-      : `<text class="spiral-center-text center-stats" x="0" y="45">
-            <tspan>- ${offCount}</tspan>
-            <tspan dx="8">+ ${onCount}</tspan>
-          </text>`;
+    // The hole of the ring is narrow: a longer state is set smaller
+    const size = (text) => (text.length <= 8 ? 34 : 23);
+    const tone = center && center.tone !== 'none' ? ` style="fill:${palette[center.tone]}"` : '';
+    const line = (name, y, text) => (text ? `<text class="spiral-center-text center-${name}" x="0" y="${y}">${this.escape(text)}</text>` : '');
+    const state = center
+      ? `<text class="spiral-center-text center-state ${center.tone}" x="0" y="0" font-size="${size(center.state)}"${tone}>${this.escape(center.state)}</text>
+          ${line('until', 30, center.until)}
+          ${line('left', 56, center.left)}`
+      : '<text class="spiral-center-text center-loading" x="0" y="10">оновлюю…</text>';
 
     return `
       <svg class="spiral-chart" viewBox="0 0 470 470" preserveAspectRatio="xMidYMid meet">
@@ -1326,16 +1414,36 @@ class PowerOffTimelineCard extends HTMLElement {
           ${hourLabels}
           ${battery ? this.renderBatteryMark(battery.until) : ''}
           ${charge ? this.renderChargeMark(charge.done) : ''}
-          <text class="spiral-center-text center-queue" x="0" y="-20">${this.escape(queue)} черга</text>
-          <text class="spiral-center-text center-date" x="0" y="10">${dateStr}</text>
-          ${stats}
+          ${selectedTab === 'today' && !loading ? this.renderNowMark(now) : ''}
+          <text class="spiral-center-text center-date" x="0" y="-34">${this.escape(dateStr)}</text>
+          ${state}
         </g>
       </svg>
     `;
   }
 
+  /** A white hand across the band at the current time. */
+  renderNowMark(now) {
+    const { ARC_WIDTH, INITIAL_RADIUS, RADIUS_STEP } = SPIRAL;
+    const slots = (now.getHours() * 60 + now.getMinutes()) / 30;
+    const angle = slots * ((Math.PI * 2) / 24);
+    const inner = INITIAL_RADIUS + slots * RADIUS_STEP + ARC_WIDTH - 5;
+    const outer = inner + ARC_WIDTH + 10;
+    const at = (radius) => [radius * Math.sin(angle), radius * -Math.cos(angle)];
+    const [x1, y1] = at(inner);
+    const [x2, y2] = at(outer);
+    const line = `x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-linecap="round"`;
+    return `
+      <g class="now-mark">
+        <line ${line} stroke="rgba(0,0,0,0.7)" stroke-width="7"></line>
+        <line ${line} stroke="#fff" stroke-width="3.5"></line>
+        <circle cx="${x2}" cy="${y2}" r="5.5" fill="#fff" stroke="rgba(0,0,0,0.7)" stroke-width="2"></circle>
+      </g>`;
+  }
+
   renderHatchPattern() {
-    const { BASE, STRIPE, WIDTH, PERIOD } = HATCH;
+    const { WIDTH, PERIOD } = HATCH;
+    const { off: BASE, stripe: STRIPE } = this.palette();
     return `<defs><pattern id="${this._hatchId}" patternUnits="userSpaceOnUse" width="${PERIOD}" height="${PERIOD}" patternTransform="rotate(45)">`
       + `<rect width="${PERIOD}" height="${PERIOD}" fill="${BASE}"></rect>`
       + `<rect width="${WIDTH}" height="${PERIOD}" fill="${STRIPE}"></rect></pattern></defs>`;
@@ -1345,7 +1453,7 @@ class PowerOffTimelineCard extends HTMLElement {
   renderKeptOnLegend() {
     return `
       <div class="legend-item legend-kept-on">
-        <span class="legend-dot" style="background:${KEPT_ON_COLOR};"></span>
+        <span class="legend-dot" style="background:${this.palette().keptOn};"></span>
         <span>Не вимкнули</span>
       </div>`;
   }
@@ -1357,7 +1465,8 @@ class PowerOffTimelineCard extends HTMLElement {
 
   /** The legend item of the accident hatch, with the same stripes on its dot. */
   renderEmergencyLegend(emergency) {
-    const { BASE, STRIPE, WIDTH, PERIOD } = HATCH;
+    const { WIDTH, PERIOD } = HATCH;
+    const { off: BASE, stripe: STRIPE } = this.palette();
     const stripes = `repeating-linear-gradient(45deg, ${STRIPE} 0 ${WIDTH}px, ${BASE} ${WIDTH}px ${PERIOD}px)`;
     return `
       <div class="legend-item legend-emergency">
@@ -1413,9 +1522,11 @@ class PowerOffTimelineCard extends HTMLElement {
    */
   renderNextLine(nextOff, nextOn, loading, grid = null, emergency = null) {
     if (loading) {
-      return '<div class="next-line">Наступне відключення: …</div>';
+      return '';
     }
-    const { line } = this.nextEvent(nextOff, nextOn, grid, emergency);
+    const { line, kind } = this.nextEvent(nextOff, nextOn, grid, emergency);
+    // The centre of the ring already says the plain cases; the line is for what does not fit there
+    if (kind === 'on' || kind === 'off') return '';
     const poe = this.renderPoeTooltip(emergency);
     return poe
       ? `<div class="next-line ${this.poeWrapClass()}"><button ${this.poeButtonAttributes()} class="poe-more">${line} ${POE_ICON}</button>${poe}</div>`
