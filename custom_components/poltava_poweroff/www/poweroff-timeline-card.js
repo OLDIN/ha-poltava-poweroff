@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.8.0';
+const CARD_VERSION = '1.8.1';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -284,15 +284,18 @@ const CARD_STYLES = `
     border: 6px solid transparent;
     border-top-color: var(--secondary-background-color, #2f2f2f);
   }
-  .updated-wrap:hover .updated-tooltip,
   .updated-wrap:focus-within .updated-tooltip,
   .updated-wrap.open .updated-tooltip,
-  .key-wrap:hover .key-tooltip,
   .key-wrap:focus-within .key-tooltip,
   .key-wrap.open .key-tooltip {
     opacity: 1;
     visibility: visible;
     transform: translate(-50%, 0);
+  }
+  /* Not on a touch screen: there the hover stays after a tap and would keep a closed popup shown */
+  @media (hover: hover) {
+    .updated-wrap:hover .updated-tooltip,
+    .key-wrap:hover .key-tooltip { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
   }
   .poe-tooltip { display: grid; gap: 6px; width: 100%; max-width: none; overflow-wrap: anywhere; }
   .poe-more:focus-visible ~ .poe-tooltip,
@@ -630,6 +633,10 @@ class PowerOffTimelineCard extends HTMLElement {
     this.headerContainer.appendChild(this.queueMenu);
 
     this._outsideClick = () => this.setMenuOpen(false);
+    // A click anywhere but on a popup's own button closes the popup; the button is handled by the card itself
+    this._outsidePopupClick = (ev) => {
+      if (ev !== this._popupClick) this.setPopup(null);
+    };
 
     this.card.appendChild(this.headerContainer);
 
@@ -639,17 +646,10 @@ class PowerOffTimelineCard extends HTMLElement {
       const target = ev.target.closest && ev.target.closest('[data-action]');
       if (!target) return;
       if (target.dataset.action === 'go-home') this.selectQueue(this._homeQueue);
-      if (target.dataset.action === 'toggle-details') {
-        this._showDetails = !this._showDetails;
-        this.updateTimeline();
-      }
-      if (target.dataset.action === 'toggle-key') {
-        this._showKey = !this._showKey;
-        this.updateTimeline();
-      }
-      if (target.dataset.action === 'toggle-poe') {
-        this._showPoe = !this._showPoe;
-        this.updateTimeline();
+      const popup = { 'toggle-details': '_showDetails', 'toggle-key': '_showKey', 'toggle-poe': '_showPoe' }[target.dataset.action];
+      if (popup) {
+        this._popupClick = ev; // the same click reaches the document next: it must not close what it opened
+        this.setPopup(this[popup] ? null : popup);
       }
     });
     this.card.appendChild(this.content);
@@ -685,7 +685,21 @@ class PowerOffTimelineCard extends HTMLElement {
     }
   }
 
+  /** Opens the popup kept in the flag `name` (`_showDetails`, `_showKey` or `_showPoe`) and closes the others; null closes all. */
+  setPopup(name) {
+    const flags = ['_showDetails', '_showKey', '_showPoe'];
+    const changed = flags.some((flag) => this[flag] !== (flag === name));
+    flags.forEach((flag) => { this[flag] = flag === name; });
+    if (name) {
+      document.addEventListener('click', this._outsidePopupClick);
+    } else {
+      document.removeEventListener('click', this._outsidePopupClick);
+    }
+    if (changed) this.updateTimeline();
+  }
+
   disconnectedCallback() {
+    if (this._outsidePopupClick) document.removeEventListener('click', this._outsidePopupClick);
     if (this._outsideClick) document.removeEventListener('click', this._outsideClick);
   }
 
