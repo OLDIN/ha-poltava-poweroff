@@ -1542,6 +1542,34 @@ describe('PowerOffTimelineCard', () => {
       expect(card.content.querySelector('.updated-wrap').classList.contains('open')).toBe(true);
     });
 
+    it('closes the "Графік оновлено" tooltip on a click outside it or on its line again', () => {
+      const success = new Date(Date.now() - 5 * 60000).toISOString();
+      card.hass = makeHass(selectState('4.1', { last_success_at: success, last_attempt_at: success }));
+      const open = () => card.content.querySelector('.updated-wrap').classList.contains('open');
+      card.content.querySelector('.updated-line').click();
+      expect(open()).toBe(true);
+      card.content.querySelector('svg.spiral-chart').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+      expect(open()).toBe(false);
+      card.content.querySelector('.updated-line').click();
+      expect(open()).toBe(true);
+      dom.window.document.body.click();
+      expect(open()).toBe(false);
+      card.content.querySelector('.updated-line').click();
+      card.content.querySelector('.updated-line').click();
+      expect(open()).toBe(false);
+    });
+
+    it('keeps one popup open at a time and closes the key on a click outside', () => {
+      const success = new Date(Date.now() - 5 * 60000).toISOString();
+      card.hass = makeHass(selectState('4.1', { last_success_at: success, last_attempt_at: success }));
+      const open = (wrap) => card.content.querySelector(wrap).classList.contains('open');
+      card.content.querySelector('.updated-line').click();
+      card.content.querySelector('.key-button').click();
+      expect([open('.updated-wrap'), open('.key-wrap')]).toEqual([false, true]);
+      dom.window.document.body.click();
+      expect(open('.key-wrap')).toBe(false);
+    });
+
     it('tooltip shows failed attempt and error when site is down', () => {
       const success = new Date(Date.now() - 3600000).toISOString();
       card.hass = makeHass(selectState('4.1', {
