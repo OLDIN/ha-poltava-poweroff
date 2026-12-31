@@ -757,6 +757,8 @@ class PowerOffTimelineCard extends HTMLElement {
    * The clock of this device may be ahead of Home Assistant, so its day (`haDay`) must be the same too.
    */
   ensureRemote(queue, sensor) {
+    // The service is not there yet: the failure would be kept as a day without outages
+    if (this.isStarting(this._hass)) return;
     const at = Date.now();
     const midnight = new Date().setHours(0, 0, 0, 0);
     const haDay = sensor && sensor.last_updated ? new Date(sensor.last_updated).toDateString() : null;

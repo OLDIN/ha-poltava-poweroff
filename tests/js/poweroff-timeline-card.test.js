@@ -1419,6 +1419,16 @@ describe('PowerOffTimelineCard', () => {
       expect(card.content.querySelector('.info-banner')).toBeNull();
     });
 
+    it('asks for the saved queue only after Home Assistant has started', async () => {
+      dom.window.localStorage.setItem(VIEW_KEY, '2.1');
+      card.hass = { ...makeHass(selectState('4.1')), config: { state: 'STARTING' } };
+      await flush();
+      expect(wsCalls).toEqual([]);
+
+      card.hass = { ...makeHass(selectState('4.1')), config: { state: 'RUNNING' } };
+      expect(wsCalls).toHaveLength(1);
+    });
+
     it('shows the queue saved on this device with the schedule from the integration', async () => {
       dom.window.localStorage.setItem(VIEW_KEY, '2.1');
       wsReply = () =>
