@@ -276,7 +276,7 @@ battery_entity: sensor.ups_runtime   # remaining runtime: hours, or min / s / d 
 
 - A **red line** on the spiral marks the moment the battery runs out (on the tab of that day).
   When the load changes and the forecast jumps, the line glides along the spiral to its new spot instead of jumping.
-- Under the legend the card shows **status chips**: the next outage, plus a red chip *«сяде о 03:21 · не вистачає 39 хв»*
+- Under the ring the card shows **status chips**: a red chip *«сяде о 03:21 · не вистачає 39 хв»*
   that compares the runout with the next power-on (the end of the current or next outage of your home queue).
   The coloured bar of a chip is the key for its mark on the spiral, so there are no extra legend items.
   The small line is green with the margin (*«запас 1 год»*) or red with what is missing; with more than a day of charge it says *«понад добу»*.
