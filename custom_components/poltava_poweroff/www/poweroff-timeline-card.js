@@ -1,10 +1,11 @@
-const CARD_VERSION = '1.8.2';
+const CARD_VERSION = '1.8.3';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
 const FONT_FAMILY = 'PoweroffInter';
 const FONT_STACK = `"${FONT_FAMILY}", var(--ha-font-family-body, Roboto), system-ui, sans-serif`;
-const FONT_BASE = '/poltava_poweroff_static/fonts/';
+// config/www first: it is served while HA is still starting. The integration's own path is the fallback.
+const FONT_BASES = ['/local/poltava_poweroff/fonts/', '/poltava_poweroff_static/fonts/'];
 const FONT_FILES = [
   {
     file: 'inter-latin-wght-normal.woff2',
@@ -21,7 +22,7 @@ function loadCardFonts() {
   if (typeof FontFace === 'undefined' || !document.fonts || window.__poweroffFontsLoaded) return;
   window.__poweroffFontsLoaded = true;
   FONT_FILES.forEach(({ file, unicodeRange }) => {
-    const face = new FontFace(FONT_FAMILY, `url(${FONT_BASE}${file}) format('woff2')`, {
+    const face = new FontFace(FONT_FAMILY, FONT_BASES.map((base) => `url(${base}${file}) format('woff2')`).join(', '), {
       weight: '100 900',
       style: 'normal',
       display: 'swap',
@@ -521,8 +522,10 @@ class PowerOffTimelineCard extends HTMLElement {
     const chargeObjs = this.chargeStates(hass);
     const powerObj = this.config.power_entity ? hass.states[this.config.power_entity] : undefined;
     this.loadPowerHistory(hass, powerObj);
+    const starting = this.isStarting(hass);
     if (
       this.card &&
+      starting === this._lastStarting &&
       stateObj === this._lastState &&
       queueObj === this._lastQueueState &&
       batteryObj === this._lastBatteryState &&
@@ -539,6 +542,7 @@ class PowerOffTimelineCard extends HTMLElement {
     this._lastBatteryState = batteryObj;
     this._lastChargeStates = chargeObjs;
     this._lastPowerState = powerObj;
+    this._lastStarting = starting;
 
     if (!this.card) {
       this.buildSkeleton();
@@ -576,7 +580,10 @@ class PowerOffTimelineCard extends HTMLElement {
       if (key !== this._powerHistoryKey) return; // an older answer than the latest question
       this._powerHistory = { id, rows: (result && result[id]) || [] };
       this.updateTimeline();
-    }).catch(() => {});
+    }).catch(() => {
+      // HA is still starting: ask again with the next state change
+      if (key === this._powerHistoryKey && this.isStarting(this._hass)) this._powerHistoryKey = null;
+    });
   }
 
   buildSkeleton() {
@@ -800,9 +807,22 @@ class PowerOffTimelineCard extends HTMLElement {
     return { sensor, queueObj, source: sensor, viewQueue: home, home };
   }
 
+  /** The card file is served before the integrations are loaded, so the card may be drawn without its entities. */
+  isStarting(hass) {
+    const state = hass.config && hass.config.state;
+    return Boolean(state) && state !== 'RUNNING';
+  }
+
   updateTimeline() {
     this._lastRenderAt = Date.now();
-    const { sensor, queueObj, source: entity, viewQueue, home } = this.dataSource();
+    const data = this.dataSource();
+    const { queueObj, viewQueue, home } = data;
+    const starting = this.isStarting(this._hass);
+    // Without the sensor there is no schedule: an empty one would read as "no outages today"
+    const noData = !data.sensor || !data.source ? starting : data.sensor.state === 'unavailable';
+    const note = noData ? (starting ? 'Home Assistant запускається…' : 'Графік зараз недоступний') : '';
+    const sensor = noData ? { state: 'unavailable', attributes: {} } : data.sensor;
+    const entity = noData ? { attributes: { loading: true } } : data.source;
     if (!sensor || !entity) {
       this.content.innerHTML = '<div>Entity not found</div>';
       return;
@@ -880,8 +900,8 @@ class PowerOffTimelineCard extends HTMLElement {
     this.tomorrowButton.classList.toggle('active', this.selectedTab === 'tomorrow');
 
     // Queue chip and menu
-    this.queueChip.hidden = !queueObj;
-    if (queueObj) {
+    this.queueChip.hidden = !queueObj || noData;
+    if (queueObj && !noData) {
       const isHome = shownQueue === this._homeQueue;
       this.queueChip.innerHTML = `${isHome ? '<ha-icon icon="mdi:home-outline"></ha-icon>' : ''}<span>${this.escape(shownQueue)}</span><ha-icon icon="mdi:chevron-down"></ha-icon>`;
       this.queueMenu.querySelectorAll('.queue-option').forEach((btn) => {
@@ -915,10 +935,10 @@ class PowerOffTimelineCard extends HTMLElement {
     const chargeMark = charge && charge.done.toDateString() === displayDate.toDateString() ? charge : null;
 
     const viewEntity = { ...entity, attributes: { ...attrs, queue: shownQueue } };
-    const center = loading ? null : this.centerState(this.selectedTab, attrs, pattern, nextOff, nextOn, grid, emergency);
+    const center = note && !starting ? { state: 'Немає', tone: 'none', sub: 'даних', totals: null } : loading ? null : this.centerState(this.selectedTab, attrs, pattern, nextOff, nextOn, grid, emergency);
     this.content.innerHTML = `
       <div class="spiral-wrapper">
-        ${this.renderViewBanner(queueObj, shownQueue)}
+        ${noData ? '' : this.renderViewBanner(queueObj, shownQueue)}
         ${loading ? '' : this.renderStaleBanner(entity)}
         ${this.renderSpiral(pattern, currentIndex, displayDate, viewEntity, this.selectedTab, loading, batteryMark, chargeMark, powerRuns, emergency, center)}
         ${loading ? '' : this.renderNoDataNote(entity)}
@@ -927,7 +947,7 @@ class PowerOffTimelineCard extends HTMLElement {
           ? this.renderStatusChips(nextOff, nextOn, battery, charge, grid, emergency)
           : this.renderNextLine(nextOff, nextOn, loading, grid, emergency)}
         <div class="foot">
-          ${loading ? this.renderLoadingLine(shownQueue) : this.renderUpdatedLine(entity)}
+          ${loading ? this.renderLoadingLine(shownQueue, note) : this.renderUpdatedLine(entity)}
           ${this.renderKey()}
         </div>
       </div>
@@ -1411,7 +1431,8 @@ class PowerOffTimelineCard extends HTMLElement {
 
     const centerCircle = '<circle r="120" fill="rgba(22,22,22,0.8)"></circle>';
     // Without the queue chip in the header nothing else names the queue
-    const queue = this.queueChip && this.queueChip.hidden ? ` · черга ${entity.attributes.queue || entity.attributes.group || '1.1'}` : '';
+    const shown = entity.attributes.queue || entity.attributes.group || (loading ? '' : '1.1');
+    const queue = shown && this.queueChip && this.queueChip.hidden ? ` · черга ${shown}` : '';
     const dateStr = displayDate.toLocaleDateString('uk', {weekday: 'short', day: '2-digit', month: '2-digit'}) + queue;
 
     // The hole of the ring is narrow: a longer state is set smaller
@@ -1691,10 +1712,10 @@ class PowerOffTimelineCard extends HTMLElement {
     return `<div class="no-data-note">${text}</div>`;
   }
 
-  renderLoadingLine(queue) {
+  renderLoadingLine(queue, note = '') {
     return `
       <div class="updated-line">
-        <span class="updated-main"><ha-icon icon="mdi:sync"></ha-icon><span>Завантажую графік черги ${this.escape(queue)}…</span></span>
+        <span class="updated-main"><ha-icon icon="mdi:sync"></ha-icon><span>${note || `Завантажую графік черги ${this.escape(queue)}…`}</span></span>
       </div>`;
   }
 
