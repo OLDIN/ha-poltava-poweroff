@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.7.1';
+const CARD_VERSION = '1.8.0';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -186,9 +186,6 @@ const CARD_STYLES = `
   .center-unit { font-weight: 500; fill: #9b9b9b; }
   .center-loading { font-size: 18px; font-weight: 500; }
 
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: center; font-size: 13.5px; color: var(--secondary-text-color, #b5b5b5); }
-  .legend-item { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-  .legend-dot { width: 14px; height: 14px; border-radius: 4px; }
   .intervals { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
   .interval { padding: 4px 7px; border-radius: 8px; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--primary-text-color); background: var(--secondary-background-color, rgba(127, 127, 127, 0.14)); }
   .interval.past { opacity: 0.45; text-decoration: line-through; }
@@ -236,7 +233,7 @@ const CARD_STYLES = `
 
   .no-data-note { font-size: 13px; color: var(--secondary-text-color, #b5b5b5); }
 
-  .updated-line {
+  .updated-line, .key-button {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -250,12 +247,12 @@ const CARD_STYLES = `
     font-family: inherit;
     padding: 4px 8px;
   }
-  .updated-line .updated-main { display: flex; align-items: center; gap: 6px; }
-  .updated-line ha-icon { --mdc-icon-size: 16px; }
+  .updated-main { display: flex; align-items: center; gap: 6px; }
+  .updated-line ha-icon, .key-button ha-icon { --mdc-icon-size: 16px; }
 
   /* Tooltip above the "Графік оновлено" line: hover/focus on desktop, tap on phones */
   .updated-wrap { position: relative; display: inline-flex; justify-content: center; }
-  .updated-tooltip, .poe-tooltip {
+  .updated-tooltip, .poe-tooltip, .key-tooltip {
     position: absolute;
     bottom: calc(100% + 10px);
     left: 50%;
@@ -289,7 +286,10 @@ const CARD_STYLES = `
   }
   .updated-wrap:hover .updated-tooltip,
   .updated-wrap:focus-within .updated-tooltip,
-  .updated-wrap.open .updated-tooltip {
+  .updated-wrap.open .updated-tooltip,
+  .key-wrap:hover .key-tooltip,
+  .key-wrap:focus-within .key-tooltip,
+  .key-wrap.open .key-tooltip {
     opacity: 1;
     visibility: visible;
     transform: translate(-50%, 0);
@@ -304,6 +304,15 @@ const CARD_STYLES = `
   @media (hover: hover) {
     .poe-more:hover ~ .poe-tooltip { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
   }
+  /* The row under everything: when the schedule changed and the key of the ring. The key popup is centred on the row */
+  .foot { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 4px; width: 100%; }
+  .key-wrap { display: inline-flex; }
+  .key-button { cursor: pointer; }
+  .key-tooltip { display: grid; gap: 7px; font-size: 13px; }
+  .key-tooltip .tooltip-sep { margin: 2px -12px; }
+  .key-row { display: flex; align-items: center; gap: 8px; }
+  .key-colour { flex-shrink: 0; width: 14px; height: 14px; border-radius: 4px; }
+  .key-mark { flex-shrink: 0; width: 4px; height: 14px; margin: 0 5px; border-radius: 2px; box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.6); }
   .tooltip-row { display: flex; align-items: flex-start; gap: 6px; }
   .tooltip-row ha-icon { flex-shrink: 0; margin-top: 1px; }
   .tooltip-row ha-icon { --mdc-icon-size: 14px; color: var(--secondary-text-color, #a8a8a8); }
@@ -459,6 +468,7 @@ class PowerOffTimelineCard extends HTMLElement {
     this._remote = null; // schedule of that queue, asked from the integration
     this._showDetails = false;
     this._showPoe = false; // the popup with the text of poe.pl.ua
+    this._showKey = false; // the popup that names the colours and marks of the ring
     this._queueEntityId = null;
     this._lastBatteryState = undefined;
     this._lastPowerState = undefined;
@@ -631,6 +641,10 @@ class PowerOffTimelineCard extends HTMLElement {
       if (target.dataset.action === 'go-home') this.selectQueue(this._homeQueue);
       if (target.dataset.action === 'toggle-details') {
         this._showDetails = !this._showDetails;
+        this.updateTimeline();
+      }
+      if (target.dataset.action === 'toggle-key') {
+        this._showKey = !this._showKey;
         this.updateTimeline();
       }
       if (target.dataset.action === 'toggle-poe') {
@@ -837,8 +851,6 @@ class PowerOffTimelineCard extends HTMLElement {
     const currentIndex = this.selectedTab === 'today'
       ? (now.getHours() * 2 + (now.getMinutes() >= 30 ? 1 : 0))
       : -1;
-    // The spiral paints this in its own colour, so the legend explains it
-    const keptOn = this.selectedTab === 'today' && this.keptOnDuringOutage(pattern, powerRuns);
 
     // Short title: on a narrow card it shares the row with the queue chip and day switcher
     const isTodayTab = this.selectedTab === 'today';
@@ -885,8 +897,6 @@ class PowerOffTimelineCard extends HTMLElement {
 
     const viewEntity = { ...entity, attributes: { ...attrs, queue: shownQueue } };
     const center = loading ? null : this.centerState(this.selectedTab, attrs, pattern, nextOff, nextOn, grid, emergency);
-    // Pink and green are named by the centre; the legend is for the colours that turn up only sometimes
-    const legend = (keptOn ? this.renderKeptOnLegend() : '') + (emergency ? this.renderEmergencyLegend(emergency) : '');
     this.content.innerHTML = `
       <div class="spiral-wrapper">
         ${this.renderViewBanner(queueObj, shownQueue)}
@@ -894,11 +904,13 @@ class PowerOffTimelineCard extends HTMLElement {
         ${this.renderSpiral(pattern, currentIndex, displayDate, viewEntity, this.selectedTab, loading, batteryMark, chargeMark, powerRuns, emergency, center)}
         ${loading ? '' : this.renderNoDataNote(entity)}
         ${this.renderIntervals(periods, this.selectedTab, now, loading)}
-        ${legend ? `<div class="legend">${legend}</div>` : ''}
         ${battery || charge
           ? this.renderStatusChips(nextOff, nextOn, battery, charge, grid, emergency)
           : this.renderNextLine(nextOff, nextOn, loading, grid, emergency)}
-        ${loading ? this.renderLoadingLine(shownQueue) : this.renderUpdatedLine(entity)}
+        <div class="foot">
+          ${loading ? this.renderLoadingLine(shownQueue) : this.renderUpdatedLine(entity)}
+          ${this.renderKey()}
+        </div>
       </div>
     `;
     this.updateTone();
@@ -1453,30 +1465,41 @@ class PowerOffTimelineCard extends HTMLElement {
       + `<rect width="${WIDTH}" height="${PERIOD}" fill="${STRIPE}"></rect></pattern></defs>`;
   }
 
-  /** The legend item of the power that stayed on through a scheduled outage. */
-  renderKeptOnLegend() {
+  /**
+   * The "Позначки" button and its popup: what the colours and the marks of the ring mean. It is not on the
+   * card itself, where it would be read once and then stay in the way. A colour or a mark that needs an
+   * option is listed only when the option is set.
+   */
+  renderKey() {
+    const palette = this.palette();
+    const { WIDTH, PERIOD } = HATCH;
+    const stripes = `repeating-linear-gradient(45deg, ${palette.stripe} 0 ${WIDTH}px, ${palette.off} ${WIDTH}px ${PERIOD}px)`;
+    const row = (kind, name, background, text) => (
+      `<div class="key-row key-${name}"><i class="key-${kind}" style="background:${background}"></i><span>${text}</span></div>`
+    );
+    const { power_entity: power, battery_entity: battery, charge_entity: charge } = this.config;
+    const rows = [
+      row('colour', 'off', palette.off, 'Відключення за графіком'),
+      row('colour', 'on', palette.on, 'Світло є'),
+      power ? row('colour', 'kept-on', palette.keptOn, 'Не вимкнули, хоч за графіком мали') : '',
+      row('colour', 'emergency', stripes, 'Аварія або довше за графік'),
+      '<div class="tooltip-sep"></div>',
+      row('mark', 'now', '#fff', 'Зараз'),
+      battery ? row('mark', 'battery', palette.battery, 'Батарея сяде') : '',
+      charge ? row('mark', 'charge', palette.charge, 'Зарядка закінчиться') : '',
+    ];
     return `
-      <div class="legend-item legend-kept-on">
-        <span class="legend-dot" style="background:${this.palette().keptOn};"></span>
-        <span>Не вимкнули</span>
+      <div class="key-wrap${this._showKey ? ' open' : ''}">
+        <button type="button" class="key-button" data-action="toggle-key" aria-describedby="pot-key-tooltip" aria-expanded="${this._showKey}">
+          <span class="updated-main"><ha-icon icon="mdi:information-outline"></ha-icon><span>Позначки</span></span>
+        </button>
+        <div class="key-tooltip" id="pot-key-tooltip" role="tooltip">${rows.join('')}</div>
       </div>`;
   }
 
   /** What the hatch is called: a breakdown, or an outage of the schedule that runs longer. */
   emergencyName(emergency) {
     return emergency.scheduled ? 'Довше за графік' : 'Аварія';
-  }
-
-  /** The legend item of the accident hatch, with the same stripes on its dot. */
-  renderEmergencyLegend(emergency) {
-    const { WIDTH, PERIOD } = HATCH;
-    const { off: BASE, stripe: STRIPE } = this.palette();
-    const stripes = `repeating-linear-gradient(45deg, ${STRIPE} 0 ${WIDTH}px, ${BASE} ${WIDTH}px ${PERIOD}px)`;
-    return `
-      <div class="legend-item legend-emergency">
-        <span class="legend-dot" style="background:${stripes};"></span>
-        <span>${this.emergencyName(emergency)}</span>
-      </div>`;
   }
 
   /** What poe.pl.ua says about the address, word for word, and a remark when its time may be outdated. */

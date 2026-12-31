@@ -892,6 +892,30 @@ describe('PowerOffTimelineCard', () => {
       expect(line.textContent).toContain('Графік оновлено сьогодні о');
     });
 
+    it('opens the key of the ring from the "Позначки" button', () => {
+      card.hass = mockHass;
+      const wrap = () => card.content.querySelector('.key-wrap');
+      expect(wrap().classList.contains('open')).toBe(false);
+      expect(wrap().querySelector('.key-button').textContent.trim()).toBe('Позначки');
+      wrap().querySelector('.key-button').click();
+      expect(wrap().classList.contains('open')).toBe(true);
+      expect(wrap().querySelector('.key-button').getAttribute('aria-expanded')).toBe('true');
+      const rows = [...wrap().querySelectorAll('.key-row')].map((el) => el.textContent);
+      expect(rows).toEqual(['Відключення за графіком', 'Світло є', 'Аварія або довше за графік', 'Зараз']);
+    });
+
+    it('lists in the key the colour and the marks of the options that are set', () => {
+      card.setConfig({
+        entity: 'sensor.power_state', power_entity: 'binary_sensor.grid', battery_entity: 'sensor.battery', charge_entity: 'sensor.charge',
+      });
+      card.hass = mockHass;
+      const rows = [...card.content.querySelectorAll('.key-row')].map((el) => el.textContent);
+      expect(rows).toEqual([
+        'Відключення за графіком', 'Світло є', 'Не вимкнули, хоч за графіком мали', 'Аварія або довше за графік',
+        'Зараз', 'Батарея сяде', 'Зарядка закінчиться',
+      ]);
+    });
+
     it('hides updated line when attribute is missing (old integration version)', () => {
       card.hass = mockHass;
       expect(card.content.querySelector('.updated-line')).toBeNull();
@@ -2240,7 +2264,6 @@ describe('PowerOffTimelineCard', () => {
         const keptOnMinutes = () => painted()
           .filter((el) => el.style.fill === TURQUOISE)
           .reduce((sum, el) => sum + Number(el.dataset.live), 0);
-        const legend = () => card.content.querySelector('.legend-kept-on');
 
         it('paints it turquoise, so the scheduled outage is still told apart from planned power', async () => {
           // Off by the schedule 17:00-20:00: the power stayed on until 18:10, then went off as planned
@@ -2249,23 +2272,22 @@ describe('PowerOffTimelineCard', () => {
           expect(paintedColors()).toEqual([TURQUOISE]);
         });
 
-        it('adds "Не вимкнули" to the legend', async () => {
+        it('names the colour in the key, not under the ring', async () => {
           await showWith([{ start: 17, end: 20 }], [row('on', at(0))], 'on', at(0));
-          expect(text('.legend-kept-on')).toBe('Не вимкнули');
-          expect(card.content.querySelector('.legend-kept-on .legend-dot').getAttribute('style')).toContain(TURQUOISE);
+          expect(text('.key-kept-on')).toBe('Не вимкнули, хоч за графіком мали');
+          expect(card.content.querySelector('.key-kept-on .key-colour').getAttribute('style')).toContain(TURQUOISE);
+          expect(card.content.querySelector('.legend')).toBeNull();
         });
 
-        it('leaves the legend alone when the power only went off against the schedule', async () => {
+        it('paints pink when the power only went off against the schedule', async () => {
           await showWith([{ start: 20, end: 22.5 }], [row('on', at(0)), row('off', at(9, 10)), row('on', at(9, 40))], 'on', at(9, 40));
           expect(paintedColors()).toEqual([PINK]);
-          expect(legend()).toBeNull();
         });
 
-        it('shows neither the colour nor the legend item on tomorrow', async () => {
+        it('does not show the colour on tomorrow', async () => {
           await showWith([{ start: 17, end: 20 }], [row('on', at(0))], 'on', at(0));
           card.tomorrowButton.click();
           expect(painted()).toHaveLength(0);
-          expect(legend()).toBeNull();
         });
       });
     });
@@ -2336,6 +2358,12 @@ describe('PowerOffTimelineCard', () => {
       return [pieces[0][0], pieces[pieces.length - 1][1]];
     };
     const text = (selector) => card.content.querySelector(selector).textContent.replace(/\s+/g, ' ').trim();
+    /** What the card says without opening the key, which always names the hatch. */
+    const shown = () => {
+      const copy = card.content.cloneNode(true);
+      copy.querySelectorAll('.key-tooltip').forEach((el) => el.remove());
+      return copy.textContent.toLowerCase();
+    };
     const chip = () => [text('.chip-next b'), text('.chip-next small')];
 
     it('hatches the accident from the moment the power went off to the expected end', () => {
@@ -2350,18 +2378,18 @@ describe('PowerOffTimelineCard', () => {
         .toEqual([['9', 'rgb(255 182 193)'], ['4', '#c62f45']]);
     });
 
-    it('adds "Аварія" to the legend', () => {
+    it('names an accident in the line under the ring, without a legend', () => {
       config();
       card.hass = makeHass();
-      expect(card.content.querySelectorAll('.legend-item')).toHaveLength(1);
-      expect(text('.legend-emergency')).toBe('Аварія');
+      expect(card.content.querySelector('.legend')).toBeNull();
+      expect(shown()).toContain('аварія');
     });
 
     it('calls an outage registered under the schedule "Довше за графік", not "Аварія"', () => {
       config();
       card.hass = makeHass({ emergency: accident({ emergency_scheduled: true }) });
-      expect(text('.legend-emergency')).toBe('Довше за графік');
-      expect(card.content.textContent).not.toContain('Аварія');
+      expect(shown()).toContain('довше за графік');
+      expect(shown()).not.toContain('аварія');
     });
 
     it('draws the hatch above the segments and below the hour labels and the battery mark', () => {
@@ -2396,8 +2424,7 @@ describe('PowerOffTimelineCard', () => {
       card.hass = makeHass(options);
       expect(hatch()).toHaveLength(0);
       expect(card.content.querySelector('pattern')).toBeNull();
-      expect(card.content.querySelector('.legend-emergency')).toBeNull();
-      expect(card.content.textContent).not.toContain('Аварія');
+      expect(shown()).not.toContain('аварія');
     });
 
     it('shows nothing while another queue is viewed', () => {
@@ -2405,8 +2432,7 @@ describe('PowerOffTimelineCard', () => {
       viewOther('2.1');
       card.hass = makeHass({ extra: viewSelect('1.1') });
       expect(hatch()).toHaveLength(0);
-      expect(card.content.querySelector('.legend-emergency')).toBeNull();
-      expect(card.content.textContent).not.toContain('Аварія');
+      expect(shown()).not.toContain('аварія');
     });
 
     it('reads the accident from the home sensor when the queue switcher shows the home queue', () => {
@@ -2511,7 +2537,7 @@ describe('PowerOffTimelineCard', () => {
       expect(text('.next-line')).toContain('Увімкнуть о завтра 01:30');
       card.tomorrowButton.click();
       expect(hatched()).toEqual([0, 90]);
-      expect(text('.legend-emergency')).toBe('Аварія');
+      expect(shown()).toContain('аварія');
     });
 
     it('hatches from midnight and says "вчора" for an accident that began yesterday', () => {
