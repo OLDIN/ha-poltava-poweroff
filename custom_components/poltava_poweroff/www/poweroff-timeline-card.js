@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.8.1';
+const CARD_VERSION = '1.8.2';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -308,7 +308,12 @@ const CARD_STYLES = `
     .poe-more:hover ~ .poe-tooltip { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
   }
   /* The row under everything: when the schedule changed and the key of the ring. The key popup is centred on the row */
-  .foot { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 4px; width: 100%; }
+  .foot { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; container-type: inline-size; }
+  /* Both in one row: where the word does not fit next to the date, the button is its icon alone */
+  @container (max-width: 345px) {
+    .key-label { display: none; }
+    .foot .updated-line, .foot .key-button { padding-left: 4px; padding-right: 4px; }
+  }
   .key-wrap { display: inline-flex; }
   .key-button { cursor: pointer; }
   .key-tooltip { display: grid; gap: 7px; font-size: 13px; }
@@ -1504,8 +1509,8 @@ class PowerOffTimelineCard extends HTMLElement {
     ];
     return `
       <div class="key-wrap${this._showKey ? ' open' : ''}">
-        <button type="button" class="key-button" data-action="toggle-key" aria-describedby="pot-key-tooltip" aria-expanded="${this._showKey}">
-          <span class="updated-main"><ha-icon icon="mdi:information-outline"></ha-icon><span>Позначки</span></span>
+        <button type="button" class="key-button" data-action="toggle-key" aria-label="Позначки" aria-describedby="pot-key-tooltip" aria-expanded="${this._showKey}">
+          <span class="updated-main"><ha-icon icon="mdi:information-outline"></ha-icon><span class="key-label">Позначки</span></span>
         </button>
         <div class="key-tooltip" id="pot-key-tooltip" role="tooltip">${rows.join('')}</div>
       </div>`;
