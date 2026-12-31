@@ -1,4 +1,4 @@
-const CARD_VERSION = '1.6.1';
+const CARD_VERSION = '1.6.2';
 
 // The card's own font: the same look on any OS/browser (and identical screenshots in tests).
 // Inter (SIL OFL 1.1), Latin + Cyrillic only, ~67 KB. The files live next to the card: www/fonts/.
@@ -437,7 +437,7 @@ class PowerOffTimelineCard extends HTMLElement {
     }
     this.config = config;
     this.selectedTab = 'today'; // 'today' or 'tomorrow'
-    this._userPickedTab = false; // after a manual choice the tab is not switched automatically
+    this._userPickedTab = false; // after a manual choice the tab is not switched automatically until midnight
     this._lastState = undefined;
     this._lastQueueState = undefined;
     this._lastRenderAt = 0;
@@ -481,7 +481,8 @@ class PowerOffTimelineCard extends HTMLElement {
     this._hass = hass;
 
     // hass is set on EVERY state change of any entity in HA. Re-render only when our
-    // entities changed, or once a minute (so the current-time marker moves).
+    // entities changed, once a minute (so the current-time marker moves), or on a new day: the states
+    // written at midnight may come while the clock of this device still says yesterday.
     const stateObj = hass.states[this.config.entity];
     const queueId = this.findQueueEntity(hass);
     const queueObj = queueId ? hass.states[queueId] : undefined;
@@ -497,7 +498,8 @@ class PowerOffTimelineCard extends HTMLElement {
       powerObj === this._lastPowerState &&
       chargeObjs.length === (this._lastChargeStates || []).length &&
       chargeObjs.every((obj, i) => obj === this._lastChargeStates[i]) &&
-      Date.now() - this._lastRenderAt < 60000
+      Date.now() - this._lastRenderAt < 60000 &&
+      new Date(this._lastRenderAt).toDateString() === new Date().toDateString()
     ) {
       return;
     }
@@ -701,14 +703,23 @@ class PowerOffTimelineCard extends HTMLElement {
     }
   }
 
-  /** Asks the integration for another queue's schedule; asked again when it is older than five minutes. */
-  ensureRemote(queue) {
-    const known = this._remote && this._remote.queue === queue ? this._remote : null;
-    if (known && (known.pending || Date.now() - known.at < 5 * 60 * 1000)) return;
-    this._remote = { queue, attrs: known ? known.attrs : null, at: Date.now(), pending: true };
+  /**
+   * Asks the integration for another queue's schedule; asked again when it is older than five minutes
+   * or was asked for yesterday: its "today" and "tomorrow" are one day off since midnight.
+   * The clock of this device may be ahead of Home Assistant, so its day (`haDay`) must be the same too.
+   */
+  ensureRemote(queue, sensor) {
+    const at = Date.now();
+    const midnight = new Date().setHours(0, 0, 0, 0);
+    const haDay = sensor && sensor.last_updated ? new Date(sensor.last_updated).toDateString() : null;
+    const last = this._remote;
+    const known = last && last.queue === queue && last.at >= midnight && last.haDay === haDay ? last : null;
+    if (known && (known.pending || at - known.at < 5 * 60 * 1000)) return;
+    const asked = { queue, attrs: known ? known.attrs : null, at, haDay, pending: true };
+    this._remote = asked;
     const settle = (attrs) => {
-      if (!this._remote || this._remote.queue !== queue) return; // another queue was picked meanwhile
-      this._remote = { queue, attrs, at: Date.now(), pending: false };
+      if (this._remote !== asked) return; // another queue was picked meanwhile, or a new day has begun
+      this._remote = { ...asked, attrs, pending: false };
       this.updateTimeline();
     };
     this._hass
@@ -740,7 +751,7 @@ class PowerOffTimelineCard extends HTMLElement {
     const local = queueObj ? this.localQueue() : null;
     if (local && local !== home) {
       // Another queue, chosen on this device: its schedule comes from the integration
-      this.ensureRemote(local);
+      this.ensureRemote(local, sensor);
       const remote = this._remote && this._remote.queue === local ? this._remote : null;
       const attrs = { ...((remote && remote.attrs) || {}), queue: local, loading: !(remote && remote.attrs) };
       return { sensor, queueObj, source: { attributes: attrs }, viewQueue: local, home };
@@ -787,16 +798,25 @@ class PowerOffTimelineCard extends HTMLElement {
     if (grid) grid.switchingUntil = switchingUntil;
     if (!emergency) this._showPoe = false;
 
+    // At midnight the day shown as "tomorrow" becomes today, and a tab picked by hand was about yesterday
+    const dayShown = now.toDateString();
+    if (this._dayShown && this._dayShown !== dayShown) {
+      this._userPickedTab = false;
+      this.selectedTab = 'today';
+    }
+    this._dayShown = dayShown;
+
     // Show tomorrow automatically when today's outages are over (or there are none)
     // and tomorrow has a schedule. A shown accident or power that is still to return keeps today.
     // Once the user picked a tab manually, leave it alone.
-    if (!this._userPickedTab && this.config.auto_tomorrow !== false && tomorrowPeriods.length > 0) {
+    if (!this._userPickedTab && this.config.auto_tomorrow !== false && !loading) {
       const nowHours = now.getHours() + now.getMinutes() / 60;
       const hasFutureToday = todayPeriods.some((period) => {
         const end = Number(period.end) === 0 ? 24 : Number(period.end);
         return end > nowHours;
       });
-      this.selectedTab = hasFutureToday || emergency || switchingUntil ? 'today' : 'tomorrow';
+      const stayToday = tomorrowPeriods.length === 0 || hasFutureToday || emergency || switchingUntil;
+      this.selectedTab = stayToday ? 'today' : 'tomorrow';
     }
 
     const periods = this.selectedTab === 'today' ? todayPeriods : tomorrowPeriods;

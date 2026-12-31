@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from pathlib import Path
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_time_change
 
 from .const import (
     CONF_CITY_ID,
@@ -176,6 +178,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if coordinator.emergency is not None:
         coordinator.emergency.async_start()
+
+    # "Today" and "tomorrow" are worked out when the entities write their states. Without this they keep
+    # yesterday's meaning until the next poll, up to UPDATE_INTERVAL after midnight.
+    @callback
+    def _new_day(_now: datetime) -> None:
+        coordinator.async_update_listeners()
+
+    entry.async_on_unload(async_track_time_change(hass, _new_day, hour=0, minute=0, second=0))
 
     return True
 

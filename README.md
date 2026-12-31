@@ -423,7 +423,7 @@ npm run test:ui
 **JavaScript Test Coverage:**
 - Component initialization and configuration
 - UI rendering (spiral chart, legend, next-outage line, buttons)
-- Tab switching (today/tomorrow) and keeping a manual choice
+- Tab switching (today/tomorrow) and keeping a manual choice until midnight
 - Pattern building for power off periods
 - Queue switcher (select entity discovery, menu, loading state, "Повернутись")
 - Cached-schedule banner and the "Графік оновлено" tooltip

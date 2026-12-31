@@ -106,6 +106,7 @@ describe('PowerOffTimelineCard', () => {
       queue,
       attrs: { poweroff_periods_today: [], poweroff_periods_tomorrow: [], queue, ...attrs },
       at: Date.now(),
+      haDay: null, // the mock states have no last_updated
       pending: false,
     };
   };
@@ -1065,6 +1066,67 @@ describe('PowerOffTimelineCard', () => {
     });
   });
 
+  describe('Midnight', () => {
+    let RealDate;
+    let now;
+    const evening = [{ start: 12.0, end: 16.0 }, { start: 18.0, end: 22.0 }]; // over by 23:58
+    const nextDay = [{ start: 0.0, end: 5.0 }, { start: 7.0, end: 11.0 }];
+    const show = (today, tomorrow) => {
+      const base = mockHass.states['sensor.power_state'];
+      const attributes = { ...base.attributes, poweroff_periods_today: today, poweroff_periods_tomorrow: tomorrow };
+      card.hass = { states: { 'sensor.power_state': { ...base, attributes } } };
+    };
+
+    beforeEach(() => {
+      RealDate = dom.window.Date;
+      now = new Date(2026, 11, 30, 23, 58).getTime();
+      dom.window.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [now])); }
+
+        static now() { return now; }
+      };
+      card.setConfig({ entity: 'sensor.power_state' });
+      show(evening, nextDay);
+    });
+    afterEach(() => { dom.window.Date = RealDate; });
+
+    it('goes back to today after showing tomorrow by itself in the evening', () => {
+      expect(card.selectedTab).toBe('tomorrow');
+      expect(card.content.textContent).toContain('31.12');
+      now = new Date(2026, 11, 31, 0, 0, 1).getTime();
+      show(nextDay, []); // the schedule for 01.01 is not published yet
+      expect(card.selectedTab).toBe('today');
+      expect(card.content.textContent).toContain('31.12');
+    });
+
+    it('goes back to today when tomorrow was picked by hand: that day is today now', () => {
+      card.headerContainer.querySelector('[data-tab="tomorrow"]').click();
+      now = new Date(2026, 11, 31, 0, 0, 1).getTime();
+      show(nextDay, []);
+      expect(card.selectedTab).toBe('today');
+      expect(card.content.textContent).toContain('31.12');
+    });
+
+    it('draws the new day at once when the clock of the device is behind Home Assistant', () => {
+      now = new Date(2026, 11, 30, 23, 59, 59, 800).getTime();
+      show(nextDay, []); // written by Home Assistant at its midnight
+      now += 700;
+      card.hass = { states: { ...card._hass.states } }; // some other entity has changed
+      expect(card.selectedTab).toBe('today');
+      expect(card.content.textContent).toContain('31.12');
+      expect(card.content.textContent).not.toContain('30.12');
+    });
+
+    it('recovers when the card is drawn between midnight and the new schedule', () => {
+      show([], nextDay);
+      now = new Date(2026, 11, 31, 0, 0, 0).getTime();
+      card.updateTimeline(); // still yesterday's attributes
+      now += 500;
+      show(nextDay, []);
+      expect(card.selectedTab).toBe('today');
+    });
+  });
+
   describe('Queue switcher (select entity)', () => {
     let calls;
     let wsCalls;
@@ -1145,6 +1207,84 @@ describe('PowerOffTimelineCard', () => {
       expect(fills[2]).toContain('255 182 193'); // 01:00: outage of queue 2.1, not of the sensor
       expect(card.content.textContent).toContain('2.1 черга');
       expect(card.content.textContent).toContain('Перегляд черги 2.1 · ваша — 4.1');
+    });
+
+    it('asks for the saved queue again at midnight: its tomorrow has become today', async () => {
+      const RealDate = dom.window.Date;
+      let now = new Date(2026, 11, 30, 23, 58, 41).getTime();
+      dom.window.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [now])); }
+
+        static now() { return now; }
+      };
+      try {
+        dom.window.localStorage.setItem(VIEW_KEY, '2.1');
+        const reply = (today, tomorrow) => () =>
+          Promise.resolve({
+            response: { queue: '2.1', poweroff_periods_today: today, poweroff_periods_tomorrow: tomorrow },
+          });
+        card._userPickedTab = true; // stay on "today"
+        wsReply = reply([{ start: 12.0, end: 16.0 }], [{ start: 1.0, end: 3.0 }]);
+        card.hass = makeHass(selectState('4.1'));
+        await flush();
+        expect(wsCalls).toHaveLength(1);
+
+        now = new Date(2026, 11, 31, 0, 0, 1).getTime();
+        wsReply = reply([{ start: 1.0, end: 3.0 }], []);
+        card.hass = makeHass(selectState('4.1')); // the integration writes its states at midnight
+        await flush();
+        expect(wsCalls).toHaveLength(2);
+        const fills = Array.from(card.content.querySelectorAll('path.spiral-segment')).map((p) => p.getAttribute('style'));
+        expect(fills[2]).toContain('255 182 193'); // 01:00
+        expect(fills[24]).not.toContain('255 182 193'); // 12:00 was yesterday's outage
+      } finally {
+        dom.window.Date = RealDate;
+      }
+    });
+
+    it('asks again after the midnight of Home Assistant when the clock of the device is ahead', async () => {
+      const RealDate = dom.window.Date;
+      let now = new Date(2026, 11, 30, 23, 58, 41).getTime();
+      dom.window.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [now])); }
+
+        static now() { return now; }
+      };
+      const homeWritten = (...date) => {
+        const hass = makeHass(selectState('4.1'));
+        hass.states['sensor.power_state'].last_updated = new RealDate(...date).toISOString();
+        return hass;
+      };
+      try {
+        dom.window.localStorage.setItem(VIEW_KEY, '2.1');
+        const reply = (today, tomorrow) => () =>
+          Promise.resolve({
+            response: { queue: '2.1', poweroff_periods_today: today, poweroff_periods_tomorrow: tomorrow },
+          });
+        wsReply = reply([{ start: 12.0, end: 16.0 }], [{ start: 1.0, end: 3.0 }]);
+        card.hass = homeWritten(2026, 11, 30, 23, 58, 41);
+        await flush();
+
+        now = new Date(2026, 11, 31, 0, 0, 0, 100).getTime(); // still 30.12 in Home Assistant: the old answer
+        card.hass = homeWritten(2026, 11, 30, 23, 58, 41);
+        await flush();
+        expect(wsCalls).toHaveLength(2);
+
+        now += 300;
+        wsReply = reply([{ start: 1.0, end: 3.0 }], []);
+        card.hass = homeWritten(2026, 11, 31, 0, 0, 0, 20);
+        await flush();
+        expect(wsCalls).toHaveLength(3);
+        const fills = Array.from(card.content.querySelectorAll('path.spiral-segment')).map((p) => p.getAttribute('style'));
+        expect(fills[2]).toContain('255 182 193'); // 01:00
+        expect(fills[24]).not.toContain('255 182 193'); // 12:00 was yesterday's outage
+
+        card.hass = homeWritten(2026, 11, 31, 0, 0, 5);
+        await flush();
+        expect(wsCalls).toHaveLength(3); // the same day: nothing to ask again
+      } finally {
+        dom.window.Date = RealDate;
+      }
     });
 
     it('does not touch the shared select: the choice stays on this device', async () => {
