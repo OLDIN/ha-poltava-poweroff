@@ -800,6 +800,49 @@ describe('PowerOffTimelineCard', () => {
       expect(card.content.innerHTML).toContain('Entity not found');
     });
 
+    describe('before the integration is loaded', () => {
+      const text = () => { // without the key, which names every colour
+        const copy = card.content.cloneNode(true);
+        copy.querySelectorAll('.key-tooltip').forEach((el) => el.remove());
+        return copy.textContent;
+      };
+      const ready = {
+        state: 'Power ON',
+        attributes: { queue: '1.1', poweroff_periods_today: [], poweroff_periods_tomorrow: [], today_known: true },
+      };
+
+      it.each([
+        ['missing', undefined],
+        ['restored as unavailable', { state: 'unavailable', attributes: { restored: true } }],
+      ])('says that HA is starting while the sensor is %s, then shows the schedule', (_name, sensor) => {
+        const states = sensor ? { 'sensor.power_state': sensor } : {};
+        card.setConfig({ entity: 'sensor.power_state' });
+        card.hass = { states, config: { state: 'STARTING' } };
+        expect(text()).toContain('Home Assistant запускається…');
+        expect(text()).not.toContain('Світло є');
+        expect(text()).not.toContain('undefined');
+        expect(text()).not.toContain('черга');
+
+        card.hass = { states: { 'sensor.power_state': ready }, config: { state: 'RUNNING' } };
+        expect(text()).toContain('Світло є');
+        expect(text()).not.toContain('запускається');
+      });
+
+      it('names a missing sensor once HA is running', () => {
+        card.setConfig({ entity: 'sensor.nonexistent' });
+        card.hass = { states: {}, config: { state: 'STARTING' } };
+        card.hass = { states: {}, config: { state: 'RUNNING' } };
+        expect(card.content.innerHTML).toContain('Entity not found');
+      });
+
+      it('does not call an unavailable sensor a day without outages', () => {
+        card.setConfig({ entity: 'sensor.power_state' });
+        card.hass = { states: { 'sensor.power_state': { state: 'unavailable', attributes: {} } }, config: { state: 'RUNNING' } };
+        expect(text()).toContain('Графік зараз недоступний');
+        expect(text()).not.toContain('Світло є');
+      });
+    });
+
     it('should handle empty periods arrays', () => {
       const emptyHass = {
         states: {
@@ -1374,6 +1417,16 @@ describe('PowerOffTimelineCard', () => {
       expect(card.queueChip.textContent).toContain('4.1');
       expect(card.queueChip.querySelector('ha-icon[icon="mdi:home-outline"]')).not.toBeNull();
       expect(card.content.querySelector('.info-banner')).toBeNull();
+    });
+
+    it('asks for the saved queue only after Home Assistant has started', async () => {
+      dom.window.localStorage.setItem(VIEW_KEY, '2.1');
+      card.hass = { ...makeHass(selectState('4.1')), config: { state: 'STARTING' } };
+      await flush();
+      expect(wsCalls).toEqual([]);
+
+      card.hass = { ...makeHass(selectState('4.1')), config: { state: 'RUNNING' } };
+      expect(wsCalls).toHaveLength(1);
     });
 
     it('shows the queue saved on this device with the schedule from the integration', async () => {

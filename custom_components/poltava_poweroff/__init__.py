@@ -16,6 +16,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_change
 
+from .card_files import LOCAL_URL, async_publish_card
 from .const import (
     CONF_CITY_ID,
     CONF_FILIAL_ID,
@@ -46,11 +47,10 @@ SERVICE_SCHEMA: vol.Schema = vol.Schema({})
 SERVICE_GET_QUEUE = "get_queue_schedule"
 GET_QUEUE_SCHEMA: vol.Schema = vol.Schema({vol.Required("queue"): cv.string, vol.Optional("entity_id"): cv.entity_id})
 
-# Not under /local/: HA answers a 404 there with a 31-day Cache-Control, so a card requested while HA
-# was still starting stayed "missing" in browser and proxy (Cloudflare) caches for a month.
+# The dashboard loads the card from config/www (see card_files.py). HA answers a 404 under /local/ with a
+# 31-day Cache-Control, so that URL is registered only once the file is there. This path is the fallback,
+# and serves resources added by hand (YAML mode).
 CARD_URL_BASE = "/poltava_poweroff_static"
-# Still served for resources added by hand (YAML mode); storage-mode resources are moved automatically
-LEGACY_CARD_URL_BASE = "/local/poltava_poweroff"
 CARD_FILE = "poweroff-timeline-card.js"
 
 
@@ -65,13 +65,12 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the component."""
     from homeassistant.components.http import StaticPathConfig
 
-    www_path = str(Path(__file__).parent / "www")
+    www_path = Path(__file__).parent / "www"
     try:
-        await hass.http.async_register_static_paths(
-            [StaticPathConfig(base, www_path, False) for base in (CARD_URL_BASE, LEGACY_CARD_URL_BASE)]
-        )
+        await hass.http.async_register_static_paths([StaticPathConfig(CARD_URL_BASE, str(www_path), False)])
         version = await hass.async_add_executor_job(_integration_version)
-        await _async_register_card_resource(hass, f"{CARD_URL_BASE}/{CARD_FILE}?v={version}")
+        base = await async_publish_card(hass, www_path) or CARD_URL_BASE
+        await _async_register_card_resource(hass, f"{base}/{CARD_FILE}?v={version}")
     except Exception:
         _LOGGER.debug("Card static path / resource registration skipped", exc_info=True)
 
@@ -119,7 +118,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def _async_register_card_resource(hass: HomeAssistant, url: str) -> None:
     """Register the card as a Lovelace resource (storage mode) with ?v=<version>.
 
-    An existing resource (added manually, or with the old /local/ path) is updated to this URL.
+    An existing resource (added manually, or with the other base path) is updated to this URL.
     """
     lovelace = hass.data.get("lovelace")
     resources = getattr(lovelace, "resources", None) if lovelace else None
@@ -130,7 +129,7 @@ async def _async_register_card_resource(hass: HomeAssistant, url: str) -> None:
         resources.loaded = True
     for item in resources.async_items():
         existing = item.get("url", "")
-        if any(f"{base}/{CARD_FILE}" in existing for base in (CARD_URL_BASE, LEGACY_CARD_URL_BASE)):
+        if any(f"{base}/{CARD_FILE}" in existing for base in (CARD_URL_BASE, LOCAL_URL)):
             if existing != url:
                 await resources.async_update_item(item["id"], {"res_type": "module", "url": url})
             return
